@@ -5079,7 +5079,6 @@
                   aria-current={activeTab === 'position-titles' ? 'page' : undefined}
                   className={desktopSidebarNavButtonClass(activeTab === 'position-titles')}
                 >
-                  <Icon name="tag" className={desktopSidebarNavIconClass(activeTab === 'position-titles')} />
                   <span className="min-w-0 flex-1">Position Titles</span>
                 </button>
               )}
@@ -5245,9 +5244,9 @@
                 aria-label="Manage position titles"
                 title="Position titles"
                 aria-current={activeTab === 'position-titles' ? 'page' : undefined}
-                className={`mx-auto flex h-11 w-11 items-center justify-center rounded-full transition-colors ${activeTab === 'position-titles' ? 'bg-amber-400/10 text-amber-400' : 'text-slate-400 hover:text-white'}`}
+                className={`mx-auto flex h-11 w-11 items-center justify-center rounded-full text-[8px] font-bold transition-colors ${activeTab === 'position-titles' ? 'bg-amber-400/10 text-amber-400' : 'text-slate-400 hover:text-white'}`}
               >
-                <Icon name="tag" className="h-5 w-5" />
+                <span>Titles</span>
               </button>
             )}
             {currentUser.role === 'Admin' ? (
@@ -6055,10 +6054,23 @@
                         <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
                       </button>
                     )}
+                    {canManageLeaveCredits && (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigationClick('leave-credits')}
+                        className="group flex min-h-16 items-center justify-between gap-2 rounded-2xl border border-violet-500/25 bg-violet-950/40 px-3 text-left text-xs font-bold text-slate-200 shadow-sm transition hover:border-violet-400/50 hover:bg-slate-900 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-400/25 bg-violet-500/10 text-violet-300 shadow-inner">
+                          <Icon name="file-text" className="h-6 w-6 transition-transform group-hover:scale-110" />
+                        </span>
+                        <span className="min-w-0 flex-1">Manage Balances</span>
+                        <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
+                      </button>
+                    )}
                   </div>
-                  {canViewPersonalLeaveCredits || canManageLeaveCredits ? (
+                  {canViewPersonalLeaveCredits ? (
                     <div className="col-span-2 grid grid-cols-2 gap-3 xl:col-span-4 xl:grid-cols-4" aria-label={`Leave credit balances for ${currentUser.name}`}>
-                      {canViewPersonalLeaveCredits && LEAVE_CREDIT_TYPES.map(credit => (
+                      {LEAVE_CREDIT_TYPES.map(credit => (
                         <section key={credit.key} className="min-h-[6.25rem] min-w-0 rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-emerald-950/70 to-slate-950 p-3">
                           <div className="flex items-start justify-between gap-2">
                             <p className="text-[9px] font-bold uppercase leading-tight tracking-wide text-emerald-300">{credit.label}</p>
@@ -6068,22 +6080,8 @@
                           <p className="text-[9px] text-slate-500">days remaining</p>
                         </section>
                       ))}
-                      {canManageLeaveCredits && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('leave-credits')}
-                          className="min-h-[6.25rem] min-w-0 rounded-2xl border border-violet-500/30 bg-gradient-to-br from-violet-950/70 to-slate-950 p-3 text-left hover:border-violet-400/60"
-                        >
-                          <span className="flex items-start justify-between gap-2">
-                            <span className="text-[9px] font-bold uppercase leading-tight tracking-wide text-violet-300">Leave Credits</span>
-                            <Icon name="file-text" className="h-3 w-3 shrink-0 text-violet-300" />
-                          </span>
-                          <span className="mt-2 block text-lg font-black text-white">Manage Balances</span>
-                          <span className="block text-[9px] text-slate-500">set employee balances</span>
-                        </button>
-                      )}
                     </div>
-                  ) : !currentUser.role.includes('Employee') ? (
+                  ) : !currentUser.role.includes('Employee') && !canManageLeaveCredits ? (
                     <section className="rounded-2xl border border-amber-500/20 bg-slate-950 p-4">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300">Awaiting Your Review</p>
                       <p className="mt-2 text-2xl font-black text-white">{requestsForApproval.length}</p>
