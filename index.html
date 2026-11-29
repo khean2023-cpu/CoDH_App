@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CoDH App">
   <meta name="application-name" content="CoDH App">
-  <meta name="app-version" content="1.32">
+  <meta name="app-version" content="1.33">
   <script>
     (() => {
       document.documentElement.classList.add('app-launching');
@@ -1757,6 +1757,34 @@
       );
 
       const [employees, setEmployees] = useState([]);
+      const [positionTitles, setPositionTitles] = useState([]);
+      const [positionTitlesLoading, setPositionTitlesLoading] = useState(true);
+      const [positionTitlesError, setPositionTitlesError] = useState('');
+      const [positionTitleDraft, setPositionTitleDraft] = useState('');
+      const [savingPositionTitle, setSavingPositionTitle] = useState(false);
+      const [editingPositionTitleId, setEditingPositionTitleId] = useState(null);
+      const refreshPositionTitles = async () => {
+        setPositionTitlesLoading(true);
+        try {
+          const result = await api('position-titles');
+          if (!Array.isArray(result.titles) || !result.titles.every(title =>
+            title && typeof title.id === 'string' && typeof title.title === 'string'
+          )) {
+            throw new Error('The position title list returned invalid data.');
+          }
+          setPositionTitles(result.titles);
+          setPositionTitlesError('');
+        } catch (err) {
+          console.error('Failed to load position titles:', err);
+          setPositionTitlesError(err.message);
+        } finally {
+          setPositionTitlesLoading(false);
+        }
+      };
+      useEffect(() => {
+        refreshPositionTitles();
+      }, []);
+
       const hasHumanResourceDepartmentHead = employees.some(user =>
         user.status === 'Approved' && isHumanResourceDepartmentHead(user)
       );
@@ -2164,6 +2192,10 @@
       const canManageLeaveCredits = currentUser?.status === 'Approved' && (
         currentUser.role === 'Human Resource'
       );
+      const profilePositionTitleOptions = [...new Set(
+        [profileForm.title, ...positionTitles.map(item => item.title)]
+          .filter(title => typeof title === 'string' && title.trim())
+      )];
       const approvedEmployees = employees.filter(user =>
         user.role === 'Employee' && user.status === 'Approved' && user.employmentType === 'Permanent'
       );
@@ -2457,6 +2489,11 @@
 
       const applyData = data => {
         setEmployees(data.users);
+        if (Array.isArray(data.positionTitles) && data.positionTitles.every(title =>
+          title && typeof title.id === 'string' && typeof title.title === 'string'
+        )) {
+          setPositionTitles(data.positionTitles);
+        }
         setCurrentUser(current => {
           const latestUser = data.users.find(user => user.id === current?.id);
           return current && latestUser ? { ...current, ...latestUser } : current;
@@ -3095,6 +3132,61 @@
         setAuthMode('signin');
       };
 
+      const handleSavePositionTitle = async event => {
+        event.preventDefault();
+        const title = positionTitleDraft.trim();
+        if (!title) return triggerToast('Enter a position title.', 'error');
+        setSavingPositionTitle(true);
+        try {
+          const result = await api(
+            editingPositionTitleId
+              ? `position-titles/${encodeURIComponent(editingPositionTitleId)}`
+              : 'position-titles',
+            {
+              method: editingPositionTitleId ? 'PUT' : 'POST',
+              body: { title, userId: currentUser.id }
+            }
+          );
+          if (!Array.isArray(result.titles) || !result.titles.every(item =>
+            item && typeof item.id === 'string' && typeof item.title === 'string'
+          )) {
+            throw new Error('The saved position title list returned invalid data.');
+          }
+          setPositionTitles(result.titles);
+          setPositionTitleDraft('');
+          setPositionTitlesError('');
+          setEditingPositionTitleId(null);
+          triggerToast(`Position title "${title}" was ${editingPositionTitleId ? 'updated' : 'added'}.`);
+        } catch (err) {
+          triggerToast(err.message, 'error');
+        } finally {
+          setSavingPositionTitle(false);
+        }
+      };
+
+      const handleDeletePositionTitle = async title => {
+        if (!window.confirm(`Delete the position title "${title.title}"? Titles assigned to users cannot be deleted.`)) return;
+        try {
+          const result = await api(`position-titles/${encodeURIComponent(title.id)}`, {
+            method: 'DELETE',
+            body: { userId: currentUser.id }
+          });
+          if (!Array.isArray(result.titles) || !result.titles.every(item =>
+            item && typeof item.id === 'string' && typeof item.title === 'string'
+          )) {
+            throw new Error('The deleted position title list returned invalid data.');
+          }
+          setPositionTitles(result.titles);
+          if (editingPositionTitleId === title.id) {
+            setEditingPositionTitleId(null);
+            setPositionTitleDraft('');
+          }
+          triggerToast(`Position title "${title.title}" was deleted.`);
+        } catch (err) {
+          triggerToast(err.message, 'error');
+        }
+      };
+
       // --- USER MANAGEMENT CONTROLS (ADMIN ONLY) ---
       const handleDeleteUser = async (userId) => {
         try {
@@ -3155,7 +3247,9 @@
         const lastName = profileForm.lastName.trim();
         const email = profileForm.email.trim();
         const dept = profileForm.dept.trim();
-        if (!firstName || !lastName || !email || !dept) return triggerToast('First name, last name, email, and department are required.', 'error');
+        if (!firstName || !lastName || !email || !dept || !profileForm.title.trim()) {
+          return triggerToast('First name, last name, position, email, and department are required.', 'error');
+        }
         if (!['Contract of Service', 'Permanent'].includes(profileForm.employmentType)) {
           return triggerToast('Select a valid employment type.', 'error');
         }
@@ -3194,8 +3288,8 @@
               email,
               ...(canEditRole ? { dept } : {}),
               ...(canEditRole ? { employmentType: profileForm.employmentType } : {}),
+              title: profileForm.title.trim(),
               ...(profileForm.employmentType === 'Permanent' ? {
-                title: profileForm.title.trim(),
                 salary: profileForm.salary
               } : {}),
               ...(canEditRole ? { role: profileForm.role, headOfDept: dept } : {}),
@@ -4375,17 +4469,23 @@
                   </div>
                   <div>
                     <label htmlFor="register-position" className="text-xs text-slate-300 block mb-1">Position</label>
-                    <input
+                    <SelectionPicker
                       id="register-position"
-                      type="text"
                       name="position"
-                      required
-                      autoComplete="organization-title"
-                      placeholder="Your job title or position"
                       value={regForm.position}
-                      onChange={e => setRegForm(prev => ({ ...prev, position: e.target.value }))}
-                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white"
+                      onChange={position => setRegForm(prev => ({ ...prev, position }))}
+                      options={positionTitles.map(item => item.title)}
+                      title="Select Position Title"
+                      description="Choose a position title maintained by Human Resource."
+                      placeholder={positionTitlesLoading ? 'Loading position titles…' : 'Select your position'}
+                      searchable
+                      className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white"
                     />
+                    {positionTitlesError && (
+                      <p role="alert" className="mt-1 text-[10px] text-rose-300">
+                        Could not load position titles: {positionTitlesError}
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="text-xs text-slate-300 block mb-1">Email Address</label>
@@ -4500,6 +4600,14 @@
           </div>
         );
       }
+
+      const desktopSidebarNavButtonClass = isActive => `group flex min-h-11 w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+        isActive
+          ? 'bg-indigo-600 text-white'
+          : 'text-slate-400 hover:bg-slate-900 hover:text-slate-100'
+      }`;
+      const desktopSidebarNavIconClass = isActive =>
+        `h-5 w-5 shrink-0 ${isActive ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'}`;
 
       return (
         <div className={`app-shell min-h-screen min-h-[100dvh] bg-slate-900 font-sans flex flex-col lg:flex-row ${isLightMode ? 'light-theme' : ''}`}>
@@ -4688,13 +4796,13 @@
 
           {/* SIDEBAR */}
           <aside className="w-full lg:w-72 lg:shrink-0 sticky top-0 z-20 lg:h-screen lg:overflow-y-auto bg-slate-950/95 backdrop-blur-sm border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col">
-            <div className="p-5 sm:p-6 border-b border-slate-800 flex items-center justify-between">
-              <div className="flex items-center space-x-4 min-w-0">
-                <div className="p-3 rounded-xl bg-gradient-to-br from-green-400 to-emerald-700 text-white">
+            <div className="p-5 sm:p-6 lg:p-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center space-x-4 lg:space-x-3 min-w-0">
+                <div className="p-3 lg:p-2 rounded-xl bg-gradient-to-br from-green-400 to-emerald-700 text-white">
                   <Icon name="layers" className="w-7 h-7" />
                 </div>
                 <div>
-                  <h1 className="font-bold text-lg sm:text-xl text-white">CoDH App</h1>
+                  <h1 className="font-bold text-lg sm:text-xl lg:text-lg lg:whitespace-nowrap text-white">CoDH App</h1>
                   <p className="text-xs text-slate-400">Version {appVersion}</p>
                   <p className="text-xs text-slate-400">Coron District Hospital</p>
                 </div>
@@ -4710,7 +4818,7 @@
                   }}
                   aria-label={`Switch to ${isLightMode ? 'dark' : 'light'} mode`}
                   title={`Switch to ${isLightMode ? 'dark' : 'light'} mode`}
-                  className="p-2.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition-all"
+                  className="p-2.5 lg:p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition-all"
                 >
                   <Icon name={isLightMode ? 'moon' : 'sun'} className="w-5 h-5" />
                 </button>
@@ -4724,7 +4832,7 @@
                     aria-expanded={showNotifPanel}
                     aria-controls="notifications-panel"
                     title="Notifications"
-                    className="p-2.5 text-slate-400 hover:text-white relative rounded-xl hover:bg-slate-900 transition-all"
+                    className="p-2.5 lg:p-2 text-slate-400 hover:text-white relative rounded-xl hover:bg-slate-900 transition-all"
                   >
                     <Icon name="bell" className="w-5 h-5" />
                     {userUnreadNotifs.length > 0 && (
@@ -4895,26 +5003,26 @@
             <nav className="hidden lg:flex flex-col flex-1 min-w-0 px-3 gap-1 mt-4 pb-3">
               <button 
                 onClick={() => handleNavigationClick('dashboard')} 
-                className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'dashboard' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                className={desktopSidebarNavButtonClass(activeTab === 'dashboard')}
               >
-                <Icon name="sliders" className="w-4 h-4" />
+                <Icon name="sliders" className={desktopSidebarNavIconClass(activeTab === 'dashboard')} />
                 <span>Dashboard</span>
               </button>
 
               <button 
                 onClick={() => handleNavigationClick('new-request')} 
-                className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'new-request' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                className={desktopSidebarNavButtonClass(activeTab === 'new-request')}
               >
-                <Icon name="plus" className="w-4 h-4" />
+                <Icon name="plus" className={desktopSidebarNavIconClass(activeTab === 'new-request')} />
                 <span>File New Request</span>
               </button>
 
               <button 
                 onClick={() => handleNavigationClick('archives')} 
-                className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'archives' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                className={desktopSidebarNavButtonClass(activeTab === 'archives')}
               >
-                <Icon name="archive" className="w-4 h-4" />
-                <span>My Requests ({myArchivedCopies.length})</span>
+                <Icon name="archive" className={desktopSidebarNavIconClass(activeTab === 'archives')} />
+                <span className="flex-1">My Requests ({myArchivedCopies.length})</span>
                 {requestsForApproval.length > 0 && (
                   <span className="ml-auto px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-bold text-[10px]">
                     {requestsForApproval.length}
@@ -4926,28 +5034,28 @@
                 type="button"
                 onClick={openSalaryPortal}
                 aria-current={activeTab === 'salary-portal' ? 'page' : undefined}
-                className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'salary-portal' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                className={desktopSidebarNavButtonClass(activeTab === 'salary-portal')}
               >
-                <Icon name="wallet" className={`w-6 h-6 shrink-0 ${activeTab === 'salary-portal' ? 'text-white' : 'text-emerald-300'}`} />
-                <span>Salary Portal</span>
+                <Icon name="wallet" className={desktopSidebarNavIconClass(activeTab === 'salary-portal')} />
+                <span className="min-w-0 flex-1">Salary Portal</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleNavigationClick('mini-games')}
                 aria-current={activeTab === 'mini-games' ? 'page' : undefined}
-                className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'mini-games' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                className={desktopSidebarNavButtonClass(activeTab === 'mini-games')}
               >
-                <Icon name="gamepad-2" className={`w-6 h-6 ${activeTab === 'mini-games' ? 'text-white' : 'text-violet-300'}`} />
-                <span>Mini Games</span>
+                <Icon name="gamepad-2" className={desktopSidebarNavIconClass(activeTab === 'mini-games')} />
+                <span className="min-w-0 flex-1">Mini Games</span>
               </button>
 
               {currentUser.role === 'Department Head' && currentUser.status === 'Approved' && (
                 <button
                   onClick={() => handleNavigationClick('department-employees')}
-                  className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'department-employees' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                  className={desktopSidebarNavButtonClass(activeTab === 'department-employees')}
                 >
-                  <Icon name="users" className="w-4 h-4" />
+                  <Icon name="users" className={desktopSidebarNavIconClass(activeTab === 'department-employees')} />
                   <span>Department Employees ({departmentEmployees.length})</span>
                 </button>
               )}
@@ -4957,10 +5065,22 @@
                   type="button"
                   onClick={() => handleNavigationClick('leave-credits')}
                   aria-current={activeTab === 'leave-credits' ? 'page' : undefined}
-                  className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'leave-credits' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                  className={desktopSidebarNavButtonClass(activeTab === 'leave-credits')}
                 >
-                  <Icon name="file-text" className="w-4 h-4" />
-                  <span>Leave Credits</span>
+                  <Icon name="file-text" className={desktopSidebarNavIconClass(activeTab === 'leave-credits')} />
+                  <span className="min-w-0 flex-1">Leave Credits</span>
+                </button>
+              )}
+
+              {canManageLeaveCredits && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigationClick('position-titles')}
+                  aria-current={activeTab === 'position-titles' ? 'page' : undefined}
+                  className={desktopSidebarNavButtonClass(activeTab === 'position-titles')}
+                >
+                  <Icon name="tag" className={desktopSidebarNavIconClass(activeTab === 'position-titles')} />
+                  <span className="min-w-0 flex-1">Position Titles</span>
                 </button>
               )}
 
@@ -4969,10 +5089,10 @@
                   type="button"
                   onClick={() => handleNavigationClick('profile')}
                   aria-current={activeTab === 'profile' ? 'page' : undefined}
-                  className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'profile' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                  className={desktopSidebarNavButtonClass(activeTab === 'profile')}
                 >
-                  <Icon name="user" className="w-4 h-4" />
-                  <span>My Profile</span>
+                  <Icon name="user" className={desktopSidebarNavIconClass(activeTab === 'profile')} />
+                  <span className="min-w-0 flex-1">My Profile</span>
                 </button>
               )}
 
@@ -4980,9 +5100,9 @@
               {currentUser.role === 'Admin' && (
                 <button 
                   onClick={() => handleNavigationClick('user-mgmt')} 
-                  className={`w-full min-w-0 min-h-11 flex items-center space-x-2 lg:space-x-3 px-3 lg:px-4 py-2 lg:py-3 rounded-xl text-xs font-semibold leading-tight text-left ${activeTab === 'user-mgmt' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:bg-slate-900'}`}
+                  className={desktopSidebarNavButtonClass(activeTab === 'user-mgmt')}
                 >
-                  <Icon name="users" className="w-4 h-4" />
+                  <Icon name="users" className={desktopSidebarNavIconClass(activeTab === 'user-mgmt')} />
                   <span className="flex items-center gap-2">
                     <span>User Management</span>
                     {pendingUserApprovals.length > 0 && (
@@ -5116,6 +5236,18 @@
                 className={`mx-auto flex h-11 w-11 items-center justify-center rounded-full transition-colors ${activeTab === 'profile' ? 'bg-amber-400/10 text-amber-400' : 'text-slate-400 hover:text-white'}`}
               >
                 <Icon name="user" className="h-5 w-5" />
+              </button>
+            )}
+            {canManageLeaveCredits && (
+              <button
+                type="button"
+                onClick={() => handleNavigationClick('position-titles')}
+                aria-label="Manage position titles"
+                title="Position titles"
+                aria-current={activeTab === 'position-titles' ? 'page' : undefined}
+                className={`mx-auto flex h-11 w-11 items-center justify-center rounded-full transition-colors ${activeTab === 'position-titles' ? 'bg-amber-400/10 text-amber-400' : 'text-slate-400 hover:text-white'}`}
+              >
+                <Icon name="tag" className="h-5 w-5" />
               </button>
             )}
             {currentUser.role === 'Admin' ? (
@@ -5910,6 +6042,19 @@
                       <span className="min-w-0 flex-1">Salary Portal</span>
                       <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
                     </button>
+                    {canManageLeaveCredits && (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigationClick('position-titles')}
+                        className="group flex min-h-16 items-center justify-between gap-2 rounded-2xl border border-violet-500/25 bg-violet-950/40 px-3 text-left text-xs font-bold text-slate-200 shadow-sm transition hover:border-violet-400/50 hover:bg-slate-900 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-400/25 bg-violet-500/10 text-violet-300 shadow-inner">
+                          <Icon name="tag" className="h-6 w-6 transition-transform group-hover:scale-110" />
+                        </span>
+                        <span className="min-w-0 flex-1">Manage Position Titles</span>
+                        <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
+                      </button>
+                    )}
                   </div>
                   {canViewPersonalLeaveCredits || canManageLeaveCredits ? (
                     <div className="col-span-2 grid grid-cols-2 gap-3 xl:col-span-4 xl:grid-cols-4" aria-label={`Leave credit balances for ${currentUser.name}`}>
@@ -5948,6 +6093,107 @@
                 </div>
 
               </div>
+            )}
+
+            {activeTab === 'position-titles' && canManageLeaveCredits && (
+              <section className="mx-auto w-full max-w-3xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-white">Position Titles</h2>
+                    <p className="mt-1 text-xs text-slate-400">Manage the shared list used during registration and profile updates. Renaming a title also updates assigned user profiles.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigationClick('dashboard')}
+                    className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                  >
+                    Back to Dashboard
+                  </button>
+                </div>
+
+                <form onSubmit={handleSavePositionTitle} className="flex flex-col gap-2 rounded-2xl border border-slate-800 bg-slate-950 p-4 sm:flex-row">
+                  <label className="min-w-0 flex-1">
+                    <span className="mb-1 block text-[10px] font-semibold text-slate-400">
+                      {editingPositionTitleId ? 'Edit position title' : 'New position title'}
+                    </span>
+                    <input
+                      type="text"
+                      value={positionTitleDraft}
+                      onChange={event => setPositionTitleDraft(event.target.value)}
+                      maxLength={100}
+                      required
+                      placeholder="e.g. Medical Officer III"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={savingPositionTitle || isUsingOfflineCache || !isOnline || isApiUnavailable}
+                    className="self-end rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {savingPositionTitle ? 'Saving…' : editingPositionTitleId ? 'Save changes' : 'Add position'}
+                  </button>
+                  {editingPositionTitleId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPositionTitleId(null);
+                        setPositionTitleDraft('');
+                      }}
+                      disabled={savingPositionTitle}
+                      className="self-end rounded-lg border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </form>
+
+                {positionTitlesError && (
+                  <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
+                    <span>Could not load position titles: {positionTitlesError}</span>
+                    <button
+                      type="button"
+                      onClick={refreshPositionTitles}
+                      disabled={positionTitlesLoading || !isOnline}
+                      className="rounded-lg border border-rose-400/30 px-3 py-1.5 font-semibold hover:bg-rose-900/40 disabled:opacity-50"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
+
+                <div className="divide-y divide-slate-800 rounded-2xl border border-slate-800 bg-slate-950 px-4">
+                  {positionTitlesLoading && positionTitles.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-slate-400">Loading position titles…</p>
+                  ) : positionTitles.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-slate-400">No position titles have been added.</p>
+                  ) : positionTitles.map(title => (
+                    <div key={title.id} className="flex flex-wrap items-center gap-2 py-3 text-xs text-slate-200">
+                      <Icon name="tag" className="h-4 w-4 shrink-0 text-indigo-300" />
+                      <span className="min-w-0 flex-1">{title.title}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPositionTitleId(title.id);
+                          setPositionTitleDraft(title.title);
+                        }}
+                        disabled={savingPositionTitle || isUsingOfflineCache || !isOnline || isApiUnavailable}
+                        className="rounded-lg border border-indigo-400/30 px-2.5 py-1.5 font-semibold text-indigo-200 hover:bg-indigo-500/10 disabled:opacity-50"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePositionTitle(title)}
+                        disabled={savingPositionTitle || isUsingOfflineCache || !isOnline || isApiUnavailable}
+                        className="rounded-lg border border-rose-400/30 px-2.5 py-1.5 font-semibold text-rose-200 hover:bg-rose-500/10 disabled:opacity-50"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
             )}
 
             {activeTab === 'leave-credits' && canManageLeaveCredits && (
@@ -7236,21 +7482,26 @@
                   </div>
                 )}
 
+                <div>
+                  <label htmlFor="profile-position" className="text-slate-300 block mb-1">Position</label>
+                  <SelectionPicker
+                    id="profile-position"
+                    value={profileForm.title}
+                    onChange={title => setProfileForm(prev => ({ ...prev, title }))}
+                    options={profilePositionTitleOptions}
+                    title="Select Position Title"
+                    description="Choose a position title maintained by Human Resource."
+                    placeholder="Select your position"
+                    searchable
+                    className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+
                 {profileForm.employmentType === 'Permanent' && (
                   <div className="border-t border-slate-800 pt-4 space-y-3">
                     <div>
                       <h3 className="font-bold text-white text-sm">Permanent Employment Details</h3>
-                      <p className="text-slate-400 mt-1">Update your position and record salary adjustments.</p>
-                    </div>
-                    <div>
-                      <label htmlFor="profile-position" className="text-slate-300 block mb-1">Position</label>
-                      <input
-                        id="profile-position"
-                        type="text"
-                        value={profileForm.title}
-                        onChange={e => setProfileForm(prev => ({ ...prev, title: e.target.value }))}
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none focus:border-indigo-500"
-                      />
+                      <p className="text-slate-400 mt-1">Record salary adjustments for this account.</p>
                     </div>
                     <div>
                       <label htmlFor="profile-salary" className="text-slate-300 block mb-1">Salary</label>

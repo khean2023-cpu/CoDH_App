@@ -53,6 +53,7 @@ const initialState = () => ({
   archives: [],
   publicChatMessages: [],
   spaceInvadersScores: [],
+  positionTitles: [],
   attachments: {},
   profileMedia: {},
 });
@@ -64,6 +65,7 @@ state.publicChatMessages ||= [];
 state.spaceInvadersScores ||= [];
 const saveState = () => writeFileSync(dataFile, JSON.stringify(state, null, 2));
 let migratedState = false;
+state.positionTitles ||= [];
 for (const user of state.users) {
   if (user.leaveCredits && Object.prototype.hasOwnProperty.call(user.leaveCredits, "specialWomen")) {
     if (!Object.prototype.hasOwnProperty.call(user.leaveCredits, "specialLeaveForWomen")) {
@@ -78,6 +80,17 @@ for (const user of state.users) {
   }
   if (!Array.isArray(user.salaryHistory)) {
     user.salaryHistory = [];
+    migratedState = true;
+  }
+  const title = String(user.title || "").trim();
+  if (title && !state.positionTitles.some(item =>
+    String(item.title || "").trim().toLocaleLowerCase() === title.toLocaleLowerCase()
+  )) {
+    state.positionTitles.push({
+      id: `position-${Date.now()}-${randomBytes(3).toString("hex")}`,
+      title,
+      createdAt: new Date().toISOString(),
+    });
     migratedState = true;
   }
 }
@@ -96,6 +109,15 @@ if (!state.users.some(user => user.role === "Human Resource")) {
     password: "password123",
     status: "Approved",
   });
+  if (!state.positionTitles.some(item =>
+    String(item.title || "").trim().toLocaleLowerCase() === "human resource officer"
+  )) {
+    state.positionTitles.push({
+      id: `position-${Date.now()}-${randomBytes(3).toString("hex")}`,
+      title: "Human Resource Officer",
+      createdAt: new Date().toISOString(),
+    });
+  }
   migratedState = true;
 }
 const departmentHeadApplicantIds = new Set(
@@ -437,6 +459,92 @@ const server = createServer(async (req, res) => {
         return json(res, { ok: true });
       }
 
+      if (resource === "position-titles" && req.method === "GET") {
+        return json(res, {
+          titles: [...state.positionTitles]
+            .map(({ id: titleId, title }) => ({ id: titleId, title }))
+            .sort((left, right) => left.title.localeCompare(right.title)),
+        });
+      }
+
+      if (resource === "position-titles" && req.method === "POST" && !id) {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const actor = state.users.find(user =>
+          user.id === String(body.userId || "") &&
+          user.role === "Human Resource" &&
+          user.status === "Approved",
+        );
+        if (!actor) return fail(res, "Only an approved Human Resource account can add position titles.", 403);
+        const title = String(body.title || "").trim();
+        if (!title || title.length > 100) return fail(res, "Enter a position title of 100 characters or fewer.");
+        if (state.positionTitles.some(item =>
+          String(item.title || "").trim().toLocaleLowerCase() === title.toLocaleLowerCase()
+        )) {
+          return fail(res, "That position title already exists.", 409);
+        }
+        state.positionTitles.push({
+          id: `position-${Date.now()}-${randomBytes(3).toString("hex")}`,
+          title,
+          createdAt: new Date().toISOString(),
+        });
+        state.positionTitles.sort((left, right) => left.title.localeCompare(right.title));
+        saveState();
+        return json(res, {
+          title,
+          titles: state.positionTitles.map(({ id: titleId, title: positionTitle }) => ({
+            id: titleId,
+            title: positionTitle,
+          })),
+        }, 201);
+      }
+
+      if (resource === "position-titles" && id && ["PUT", "DELETE"].includes(req.method)) {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const actor = state.users.find(user =>
+          user.id === String(body.userId || "") &&
+          user.role === "Human Resource" &&
+          user.status === "Approved",
+        );
+        if (!actor) return fail(res, "Only an approved Human Resource account can manage position titles.", 403);
+        const existing = state.positionTitles.find(item => item.id === id);
+        if (!existing) return fail(res, "Position title not found.", 404);
+
+        if (req.method === "PUT") {
+          const title = String(body.title || "").trim();
+          if (!title || title.length > 100) return fail(res, "Enter a position title of 100 characters or fewer.");
+          if (state.positionTitles.some(item =>
+            item.id !== id && String(item.title || "").trim().toLocaleLowerCase() === title.toLocaleLowerCase()
+          )) {
+            return fail(res, "That position title already exists.", 409);
+          }
+          const previousTitle = String(existing.title || "").trim().toLocaleLowerCase();
+          for (const user of state.users) {
+            if (String(user.title || "").trim().toLocaleLowerCase() === previousTitle) user.title = title;
+          }
+          existing.title = title;
+          state.positionTitles.sort((left, right) => left.title.localeCompare(right.title));
+          saveState();
+          return json(res, {
+            titles: state.positionTitles.map(({ id: titleId, title: positionTitle }) => ({
+              id: titleId,
+              title: positionTitle,
+            })),
+          });
+        }
+
+        const normalizedTitle = String(existing.title || "").trim().toLocaleLowerCase();
+        if (state.users.some(user =>
+          String(user.title || "").trim().toLocaleLowerCase() === normalizedTitle
+        )) {
+          return fail(res, "This position title is assigned to users and cannot be deleted.", 409);
+        }
+        state.positionTitles = state.positionTitles.filter(item => item.id !== id);
+        saveState();
+        return json(res, {
+          titles: state.positionTitles.map(({ id: titleId, title }) => ({ id: titleId, title })),
+        });
+      }
+
       if (resource === "data" && req.method === "GET") {
         const humanResourceDepartmentHeads = state.users.filter(user =>
           user.role === "Department Head" &&
@@ -508,6 +616,7 @@ const server = createServer(async (req, res) => {
           requests: state.requests,
           notifications: state.notifications,
           archives: state.archives,
+          positionTitles: state.positionTitles.map(({ id, title }) => ({ id, title })),
         });
       }
 
@@ -571,6 +680,11 @@ const server = createServer(async (req, res) => {
         if (!firstName || !lastName || !title || !body.email || !body.password ||
             !["Contract of Service", "Permanent"].includes(body.employmentType)) {
           return fail(res, "Please provide your first name, last name, position, employment type, email, and password.");
+        }
+        if (!state.positionTitles.some(item =>
+          String(item.title || "").trim().toLocaleLowerCase() === title.toLocaleLowerCase()
+        )) {
+          return fail(res, "Select a position title from the available list.");
         }
         if (state.users.some(user => user.email.toLowerCase() === String(body.email).toLowerCase().trim())) {
           return fail(res, "An account with this email already exists.", 409);
@@ -638,9 +752,14 @@ const server = createServer(async (req, res) => {
         if (employmentType === "Permanent" && salary && !/^\d+(?:\.\d{1,2})?$/.test(salary)) {
           return fail(res, "Salary must be a non-negative amount with up to two decimal places.");
         }
-        if (employmentType !== "Permanent" &&
-            (("salary" in body && body.salary !== "") || ("title" in body && body.title))) {
-          return fail(res, "Position and salary can only be updated for permanent accounts.");
+        if (employmentType !== "Permanent" && "salary" in body && body.salary !== "") {
+          return fail(res, "Salary can only be updated for permanent accounts.");
+        }
+        const title = "title" in body ? String(body.title || "").trim() : user.title || "";
+        if ("title" in body && (!title || !state.positionTitles.some(item =>
+          String(item.title || "").trim().toLocaleLowerCase() === title.toLocaleLowerCase()
+        ))) {
+          return fail(res, "Select a position title from the available list.");
         }
         const hasNameFields = ["firstName", "middleName", "lastName"].some(key => key in body);
         const firstName = hasNameFields ? String(body.firstName ?? user.firstName ?? "").trim() : "";
@@ -676,8 +795,8 @@ const server = createServer(async (req, res) => {
           user.name = String(body.name);
         }
         user.employmentType = employmentType;
+        if ("title" in body) user.title = title;
         if (employmentType === "Permanent") {
-          if ("title" in body) user.title = body.title;
           if ("salary" in body) {
             if (salary && salary !== user.salary) {
               user.salaryHistory ||= [];

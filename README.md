@@ -24,6 +24,9 @@ The local demo also includes a Human Resource reviewer:
 Requests move through Department Head, Human Resource, Administrative Officer V,
 and Chief of Hospital review in that order. On a deployed app, an administrator
 must approve a Human Resource account before requests can be routed to it.
+Approved Human Resource accounts can maintain the shared position title list;
+registration and profile updates use these titles. Renaming a title updates
+assigned profiles, and a title cannot be deleted while assigned to a user.
 Supporting documents, profile photos, and e-signatures accept PNG and JPEG files
 (up to 4 MB). Profile photos and e-signatures are uploaded when you save profile
 changes. Their file metadata is stored in the `profile_media` database table,

@@ -6,6 +6,7 @@ import type {
   PublicChatPresenceDocument,
   ProfileMediaDocument,
   PublicChatMessageDocument,
+  PositionTitleDocument,
   RequestDocument,
   SessionDocument,
   SpaceInvadersScoreDocument,
@@ -19,6 +20,7 @@ type CollectionName =
   | "archives"
   | "attachments"
   | "profileMedia"
+  | "positionTitles"
   | "publicChatMessages"
   | "publicChatPresence"
   | "spaceInvadersScores"
@@ -57,6 +59,12 @@ export interface CollectionCursor<T extends object> {
 
 export interface Database {
   collection<T extends object>(name: CollectionName): Collection<T>;
+  renamePositionTitle(
+    id: string,
+    previousTitleNormalized: string,
+    title: string,
+    titleNormalized: string,
+  ): Promise<void>;
 }
 
 interface CollectionDefinition {
@@ -115,6 +123,12 @@ const definitions: Record<CollectionName, CollectionDefinition> = {
   profileMedia: {
     table: "profile_media",
     columns: ["id", "userId", "mediaType", "fileName", "contentType", "size", "blobKey", "createdAt"],
+    jsonColumns: [],
+    dateColumns: ["createdAt"],
+  },
+  positionTitles: {
+    table: "position_titles",
+    columns: ["id", "title", "titleNormalized", "createdAt"],
     jsonColumns: [],
     dateColumns: ["createdAt"],
   },
@@ -246,6 +260,12 @@ const schemaStatements = [
     content_type TEXT NOT NULL,
     size INTEGER NOT NULL,
     blob_key TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  `CREATE TABLE IF NOT EXISTS position_titles (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    title_normalized TEXT NOT NULL UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `CREATE TABLE IF NOT EXISTS space_invaders_scores (
@@ -542,6 +562,24 @@ class PostgresDatabase implements Database {
 
   collection<T extends object>(name: CollectionName): Collection<T> {
     return new PostgresCollection<T>(this.client, definitions[name]);
+  }
+
+  async renamePositionTitle(
+    id: string,
+    previousTitleNormalized: string,
+    title: string,
+    titleNormalized: string,
+  ) {
+    await this.client.transaction([
+      this.client.query(
+        "UPDATE users SET title = $2 WHERE lower(title) = $1",
+        [previousTitleNormalized, title],
+      ),
+      this.client.query(
+        "UPDATE position_titles SET title = $2, title_normalized = $3 WHERE id = $1",
+        [id, title, titleNormalized],
+      ),
+    ]);
   }
 }
 

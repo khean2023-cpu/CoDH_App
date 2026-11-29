@@ -15,6 +15,7 @@ import type {
   AttachmentDocument,
   LeaveCreditKey,
   NotificationDocument,
+  PositionTitleDocument,
   ProfileMediaDocument,
   PublicChatPresenceDocument,
   PublicChatMessageDocument,
@@ -481,6 +482,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     const archives = db.collection<ArchiveDocument>("archives");
     const attachments = db.collection<AttachmentDocument>("attachments");
     const profileMedia = db.collection<ProfileMediaDocument>("profileMedia");
+    const positionTitles = db.collection<PositionTitleDocument>("positionTitles");
     const publicChatMessages = db.collection<PublicChatMessageDocument>("publicChatMessages");
     const publicChatPresence = db.collection<PublicChatPresenceDocument>("publicChatPresence");
     const spaceInvadersScores = db.collection<SpaceInvadersScoreDocument>("spaceInvadersScores");
@@ -488,6 +490,30 @@ export const handleApi = async (req: Request, apiPath?: string) => {
 
     const [, , action] = parts;
     const method = req.method;
+    const ensurePositionTitle = async (value: string) => {
+      const title = value.trim();
+      const titleNormalized = title.toLocaleLowerCase();
+      if (!title) return null;
+      const existing = await positionTitles.findOne({ titleNormalized });
+      if (existing) return existing;
+      const created: PositionTitleDocument = {
+        id: `position-${Date.now()}-${randomBytes(3).toString("hex")}`,
+        title,
+        titleNormalized,
+        createdAt: new Date(),
+      };
+      try {
+        await positionTitles.insertOne(created);
+      } catch (err) {
+        if (typeof err !== "object" || err === null || !("code" in err) || err.code !== "23505") {
+          throw err;
+        }
+        const concurrent = await positionTitles.findOne({ titleNormalized });
+        if (concurrent) return concurrent;
+        throw err;
+      }
+      return created;
+    };
 
     if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
       const requestOrigin = req.headers.get("origin");
@@ -541,6 +567,9 @@ export const handleApi = async (req: Request, apiPath?: string) => {
       if (!String(firstName || "").trim() || !String(lastName || "").trim() || !title || !email) {
         return error("Please provide your first name, last name, position, and email.");
       }
+      if (!await positionTitles.findOne({ titleNormalized: title.toLocaleLowerCase() })) {
+        return error("Select a position title from the available list.");
+      }
       if (String(password || "").length !== 6) return error("Password must be exactly 6 characters.");
       if (requestedRole && !VALID_REGISTRATION_ROLES.has(requestedRole)) {
         return error("Select a valid requested role.");
@@ -583,6 +612,24 @@ export const handleApi = async (req: Request, apiPath?: string) => {
       return json(publicUser(created), 201);
     }
 
+    if (resource === "position-titles" && method === "GET") {
+      const [existingUsers, existingTitles] = await Promise.all([
+        users.find().toArray(),
+        positionTitles.find().toArray(),
+      ]);
+      const knownTitles = new Set(existingTitles.map(item => item.titleNormalized));
+      for (const user of existingUsers) {
+        const title = String(user.title || "").trim();
+        const normalizedTitle = title.toLocaleLowerCase();
+        if (title && !knownTitles.has(normalizedTitle)) {
+          await ensurePositionTitle(title);
+          knownTitles.add(normalizedTitle);
+        }
+      }
+      const titles = await positionTitles.find().sort({ title: 1 }).toArray();
+      return json({ titles: titles.map(({ id, title }) => ({ id, title })) });
+    }
+
     if (resource === "session" && method === "GET") {
       const sessionUser = await getSessionUser(req, sessions, users);
       return json(sessionUser ? publicUser(sessionUser, sessionUser) : null);
@@ -590,6 +637,61 @@ export const handleApi = async (req: Request, apiPath?: string) => {
 
     const actor = await getSessionUser(req, sessions, users);
     if (!actor) return error("Your session is invalid or has expired. Please sign in again.", 401);
+
+    if (resource === "position-titles" && method === "POST" && !id) {
+      if (actor.role !== "Human Resource" || actor.status !== "Approved") {
+        return error("Only an approved Human Resource account can add position titles.", 403);
+      }
+      const body = await req.json().catch(() => ({}));
+      const title = String(body.title || "").trim();
+      if (!title || title.length > 100) return error("Enter a position title of 100 characters or fewer.");
+      const existing = await positionTitles.findOne({ titleNormalized: title.toLocaleLowerCase() });
+      if (existing) return error("That position title already exists.", 409);
+      const created = await ensurePositionTitle(title);
+      if (!created) return error("Enter a position title of 100 characters or fewer.");
+      const titles = await positionTitles.find().sort({ title: 1 }).toArray();
+      return json({
+        title: created.title,
+        titles: titles.map(({ id, title: positionTitle }) => ({ id, title: positionTitle })),
+      }, 201);
+    }
+
+    if (resource === "position-titles" && id && method === "PUT") {
+      if (actor.role !== "Human Resource" || actor.status !== "Approved") {
+        return error("Only an approved Human Resource account can edit position titles.", 403);
+      }
+      const body = await req.json().catch(() => ({}));
+      const title = String(body.title || "").trim();
+      if (!title || title.length > 100) return error("Enter a position title of 100 characters or fewer.");
+      const existing = await positionTitles.findOne({ id });
+      if (!existing) return error("Position title not found.", 404);
+      const titleNormalized = title.toLocaleLowerCase();
+      const duplicate = await positionTitles.findOne({
+        titleNormalized,
+        id: { $ne: id },
+      });
+      if (duplicate) return error("That position title already exists.", 409);
+      await db.renamePositionTitle(id, existing.titleNormalized, title, titleNormalized);
+      const titles = await positionTitles.find().sort({ title: 1 }).toArray();
+      return json({ titles: titles.map(({ id: titleId, title: positionTitle }) => ({ id: titleId, title: positionTitle })) });
+    }
+
+    if (resource === "position-titles" && id && method === "DELETE") {
+      if (actor.role !== "Human Resource" || actor.status !== "Approved") {
+        return error("Only an approved Human Resource account can delete position titles.", 403);
+      }
+      const existing = await positionTitles.findOne({ id });
+      if (!existing) return error("Position title not found.", 404);
+      const allUsers = await users.find().toArray();
+      if (allUsers.some(user =>
+        String(user.title || "").trim().toLocaleLowerCase() === existing.titleNormalized
+      )) {
+        return error("This position title is assigned to users and cannot be deleted.", 409);
+      }
+      await positionTitles.deleteOne({ id });
+      const titles = await positionTitles.find().sort({ title: 1 }).toArray();
+      return json({ titles: titles.map(({ id: titleId, title }) => ({ id: titleId, title })) });
+    }
 
     // --- PROFILE MEDIA (raw binary upload, handled before JSON parsing) ---
     if (resource === "profile-media") {
@@ -795,6 +897,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         notifications.find().sort({ createdAt: -1 }).toArray(),
         archives.find().sort({ createdAt: -1 }).toArray(),
       ]);
+      const availablePositionTitles = await positionTitles.find().sort({ title: 1 }).toArray();
       const departmentHeadApplicantIds = new Set(
         u.filter(user => user.role === "Department Head").map(user => user.id),
       );
@@ -898,6 +1001,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         requests: visibleRequests.map(({ createdAt, ...rest }) => rest),
         notifications: visibleNotifications.map(({ createdAt, ...rest }) => rest),
         archives: visibleArchives.map(({ createdAt, ...rest }) => rest),
+        positionTitles: availablePositionTitles.map(({ id, title }) => ({ id, title })),
       });
     }
 
@@ -1062,8 +1166,16 @@ export const handleApi = async (req: Request, apiPath?: string) => {
           updates.name = String(body.name);
         }
         if ("employmentType" in body) updates.employmentType = employmentType;
+        if ("title" in body) {
+          const title = String(body.title || "").trim();
+          if (!title) return error("Select a position title from the available list.");
+          const positionTitle = await positionTitles.findOne({
+            titleNormalized: title.toLocaleLowerCase(),
+          });
+          if (!positionTitle) return error("Select a position title from the available list.");
+          updates.title = positionTitle.title;
+        }
         if (employmentType === "Permanent") {
-          if ("title" in body) updates.title = body.title == null ? null : String(body.title);
           if ("salary" in body) {
             const salary = String(body.salary || "").trim();
             if (salary && !/^\d+(?:\.\d{1,2})?$/.test(salary)) {
@@ -1082,8 +1194,8 @@ export const handleApi = async (req: Request, apiPath?: string) => {
               ];
             }
           }
-        } else if (("salary" in body && body.salary !== "") || ("title" in body && body.title)) {
-          return error("Position and salary can only be updated for permanent accounts.");
+        } else if ("salary" in body && body.salary !== "") {
+          return error("Salary can only be updated for permanent accounts.");
         }
         if (body.newPassword) updates.passwordHash = hashPassword(String(body.newPassword));
         if (body.password) updates.passwordHash = hashPassword(String(body.password));

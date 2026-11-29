@@ -153,6 +153,13 @@ export interface ProfileMediaDocument {
   createdAt: Date;
 }
 
+export interface PositionTitleDocument {
+  id: string;
+  title: string;
+  titleNormalized: string;
+  createdAt: Date;
+}
+
 export interface SpaceInvadersScoreDocument {
   userId: string;
   highScore: number;
