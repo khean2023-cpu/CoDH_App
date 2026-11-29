@@ -5237,18 +5237,6 @@
                 <Icon name="user" className="h-5 w-5" />
               </button>
             )}
-            {canManageLeaveCredits && (
-              <button
-                type="button"
-                onClick={() => handleNavigationClick('position-titles')}
-                aria-label="Manage position titles"
-                title="Position titles"
-                aria-current={activeTab === 'position-titles' ? 'page' : undefined}
-                className={`mx-auto flex h-11 w-11 items-center justify-center rounded-full text-[8px] font-bold transition-colors ${activeTab === 'position-titles' ? 'bg-amber-400/10 text-amber-400' : 'text-slate-400 hover:text-white'}`}
-              >
-                <span>Titles</span>
-              </button>
-            )}
             {currentUser.role === 'Admin' ? (
               <button
                 type="button"
