@@ -1,5 +1,6 @@
 import type { Collection } from "../db/index.js";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import QRCode from "qrcode";
 import { deleteStoredBlob, getStoredBlob, setStoredBlob } from "../db/blob-storage.js";
 import { getDatabase } from "../db/index.js";
 import {
@@ -21,6 +22,8 @@ import type {
   PublicChatMessageDocument,
   RequestDocument,
   SessionDocument,
+  SuggestionDocument,
+  SuggestionStatus,
   SpaceInvadersScoreDocument,
   UserDocument,
 } from "../db/schema.js";
@@ -117,6 +120,23 @@ const VALID_USER_ROLES = new Set<string>([
 const VALID_REGISTRATION_ROLES = new Set([...VALID_USER_ROLES].filter(role => role !== "Admin"));
 const VALID_EMPLOYMENT_TYPES = new Set(["Contract of Service", "Permanent"]);
 const VALID_USER_STATUSES = new Set<string>(["Pending", "Approved", "Deactivated"]);
+const SUGGESTION_CATEGORIES = new Set([
+  "Hospital Transactions & Services",
+  "Patient Care",
+  "Staff & Customer Service",
+  "Facilities & Equipment",
+  "Other",
+]);
+const SUGGESTION_STATUSES = new Set<SuggestionStatus>(["New", "In Review", "Addressed", "Closed"]);
+const SUGGESTION_REVIEWER_ROLES = new Set(["Human Resource", "Administrative Officer V", "Chief of Hospital"]);
+const isSuggestionStatus = (value: unknown): value is SuggestionStatus =>
+  typeof value === "string" && SUGGESTION_STATUSES.has(value as SuggestionStatus);
+const readJsonObject = async (req: Request): Promise<Record<string, unknown>> => {
+  const value = await req.json().catch(() => ({}));
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+};
 const sessionHash = (token: string) => createHash("sha256").update(token).digest("hex");
 const isValidLeaveCredit = (credit: unknown): credit is number =>
   typeof credit === "number" &&
@@ -485,6 +505,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     const positionTitles = db.collection<PositionTitleDocument>("positionTitles");
     const publicChatMessages = db.collection<PublicChatMessageDocument>("publicChatMessages");
     const publicChatPresence = db.collection<PublicChatPresenceDocument>("publicChatPresence");
+    const suggestions = db.collection<SuggestionDocument>("suggestions");
     const spaceInvadersScores = db.collection<SpaceInvadersScoreDocument>("spaceInvadersScores");
     const sessions = db.collection<SessionDocument>("sessions");
 
@@ -635,8 +656,87 @@ export const handleApi = async (req: Request, apiPath?: string) => {
       return json(sessionUser ? publicUser(sessionUser, sessionUser) : null);
     }
 
+    if (resource === "suggestions" && !id && method === "POST") {
+      const body = await readJsonObject(req);
+      const category = typeof body.category === "string" ? body.category.trim() : "";
+      const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+      const details = typeof body.details === "string" ? body.details.trim() : "";
+      if (typeof body.website === "string" && body.website.trim()) {
+        return error("The suggestion could not be accepted.", 400);
+      }
+      if (!SUGGESTION_CATEGORIES.has(category)) return error("Choose a valid suggestion category.");
+      if (!subject || subject.length > 120) return error("Enter a subject of 120 characters or fewer.");
+      if (!details || details.length > 5000) return error("Enter details of 5,000 characters or fewer.");
+
+      const now = new Date();
+      const created: SuggestionDocument = {
+        id: `SUG-${Date.now()}-${randomBytes(4).toString("hex")}`,
+        category,
+        subject,
+        details,
+        status: "New",
+        resolutionNote: null,
+        reviewedBy: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await suggestions.insertOne(created);
+      return json({ id: created.id, status: created.status }, 201);
+    }
+
     const actor = await getSessionUser(req, sessions, users);
     if (!actor) return error("Your session is invalid or has expired. Please sign in again.", 401);
+
+    if (resource === "suggestions" && id === "qr" && method === "POST") {
+      if (actor.id !== SYSTEM_ADMIN.id || actor.role !== "Admin" || actor.status !== "Approved") {
+        return error("Only the approved System Admin account can generate a suggestion QR code.", 403);
+      }
+      const suggestionUrl = new URL(url.origin);
+      suggestionUrl.pathname = "/";
+      suggestionUrl.search = "?public-suggestions=1";
+      const dataUrl = await QRCode.toDataURL(suggestionUrl.toString(), {
+        errorCorrectionLevel: "M",
+        margin: 2,
+        width: 320,
+      });
+      return json({ url: suggestionUrl.toString(), dataUrl });
+    }
+
+    if (resource === "suggestions" && !id && method === "GET") {
+      const records = await suggestions.find().sort({ createdAt: -1 }).limit(500).toArray();
+      const isReviewer = SUGGESTION_REVIEWER_ROLES.has(actor.role);
+      return json({
+        suggestions: records.map(record => ({
+          id: record.id,
+          category: record.category,
+          subject: record.subject,
+          details: record.details,
+          status: record.status,
+          createdAt: record.createdAt,
+          updatedAt: record.updatedAt,
+          ...(isReviewer ? { resolutionNote: record.resolutionNote || "" } : {}),
+        })),
+      });
+    }
+
+    if (resource === "suggestions" && id && method === "PUT") {
+      if (!SUGGESTION_REVIEWER_ROLES.has(actor.role)) {
+        return error("Only Human Resource, Administrative Officer, and Chief accounts can review suggestions.", 403);
+      }
+      const body = await readJsonObject(req);
+      if (!isSuggestionStatus(body.status)) return error("Choose a valid suggestion status.");
+      const status = body.status;
+      const resolutionNote = typeof body.resolutionNote === "string" ? body.resolutionNote.trim() : "";
+      if (resolutionNote.length > 5000) return error("Resolution notes must be 5,000 characters or fewer.");
+      const existing = await suggestions.findOne({ id });
+      if (!existing) return error("Suggestion not found.", 404);
+      const updatedAt = new Date();
+      await suggestions.updateOne(
+        { id },
+        { $set: { status, resolutionNote, reviewedBy: actor.id, updatedAt } },
+      );
+      return json({ id, status, resolutionNote, updatedAt });
+    }
 
     if (resource === "position-titles" && method === "POST" && !id) {
       if (actor.role !== "Human Resource" || actor.status !== "Approved") {

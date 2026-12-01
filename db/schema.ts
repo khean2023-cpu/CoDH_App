@@ -181,6 +181,20 @@ export interface PublicChatPresenceDocument {
   lastSeenAt: Date;
 }
 
+export type SuggestionStatus = "New" | "In Review" | "Addressed" | "Closed";
+
+export interface SuggestionDocument {
+  id: string;
+  category: string;
+  subject: string;
+  details: string;
+  status: SuggestionStatus;
+  resolutionNote?: string | null;
+  reviewedBy?: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface SessionDocument {
   tokenHash: string;
   userId: string;

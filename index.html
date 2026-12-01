@@ -1095,6 +1095,7 @@
         'check-circle': <g><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></g>,
         'x-circle': <g><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></g>,
         'clock': <g><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></g>,
+        'globe': <g><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></g>,
         'user': <g><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></g>,
         'calendar': <g><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></g>,
         'file-text': <g><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></g>,
@@ -1552,6 +1553,14 @@
       users.some(user => user.id === request.applicantId && user.role === 'Department Head');
 
     const IS_LOCAL_DEMO = window.location.port === '4173';
+    const SUGGESTION_CATEGORIES = [
+      'Hospital Transactions & Services',
+      'Patient Care',
+      'Staff & Customer Service',
+      'Facilities & Equipment',
+      'Other'
+    ];
+    const SUGGESTION_STATUSES = ['New', 'In Review', 'Addressed', 'Closed'];
     const LEAVE_CREDIT_TYPES = [
       { key: 'vacation', label: 'Vacation Leave', icon: 'calendar' },
       { key: 'sick', label: 'Sick Leave', icon: 'shield-check' },
@@ -1660,10 +1669,12 @@
 
     function App() {
       const appVersion = document.querySelector('meta[name="app-version"]').content;
+      const isPublicSuggestionPage = new URLSearchParams(window.location.search).get('public-suggestions') === '1';
       const isAndroidInstalledApp =
         document.documentElement.classList.contains('installed-app') &&
         /Android/i.test(window.navigator.userAgent);
       const salaryPortalUrl = 'https://tracking.pgpict.com/';
+      const iipPortalUrl = 'https://iip.pgpict.com';
       const TETRIS_WIDTH = 10;
       const TETRIS_HEIGHT = 20;
       const TETRIS_LINES_PER_LEVEL = 10;
@@ -1825,6 +1836,20 @@
       const [isPublicChatOpen, setIsPublicChatOpen] = useState(false);
       const [publicChatUnreadCount, setPublicChatUnreadCount] = useState(0);
       const [publicChatMessages, setPublicChatMessages] = useState([]);
+      const [suggestions, setSuggestions] = useState([]);
+      const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+      const [suggestionsError, setSuggestionsError] = useState('');
+      const [savingSuggestionId, setSavingSuggestionId] = useState(null);
+      const [suggestionQr, setSuggestionQr] = useState(null);
+      const [suggestionQrLoading, setSuggestionQrLoading] = useState(false);
+      const [suggestionQrError, setSuggestionQrError] = useState('');
+      const [publicSuggestionCategory, setPublicSuggestionCategory] = useState(SUGGESTION_CATEGORIES[0]);
+      const [publicSuggestionSubject, setPublicSuggestionSubject] = useState('');
+      const [publicSuggestionDetails, setPublicSuggestionDetails] = useState('');
+      const [publicSuggestionWebsite, setPublicSuggestionWebsite] = useState('');
+      const [publicSuggestionError, setPublicSuggestionError] = useState('');
+      const [publicSuggestionSubmitted, setPublicSuggestionSubmitted] = useState(false);
+      const [submittingPublicSuggestion, setSubmittingPublicSuggestion] = useState(false);
       const [publicChatOnlineCount, setPublicChatOnlineCount] = useState(null);
       const [publicChatDraft, setPublicChatDraft] = useState('');
       const [publicChatError, setPublicChatError] = useState('');
@@ -1876,7 +1901,7 @@
           ? 'archives'
           : savedSession?.activeTab || 'dashboard'
       );
-      const [salaryPortalReturnTab, setSalaryPortalReturnTab] = useState('dashboard');
+      const [portalReturnTab, setPortalReturnTab] = useState('dashboard');
       const [selectedRequestForModal, setSelectedRequestForModal] = useState(null);
       const [editingRequest, setEditingRequest] = useState(null);
       const [printModalRequest, setPrintModalRequest] = useState(null);
@@ -2192,6 +2217,11 @@
       const canManageLeaveCredits = currentUser?.status === 'Approved' && (
         currentUser.role === 'Human Resource'
       );
+      const canReviewSuggestions = currentUser?.status === 'Approved' &&
+        ['Human Resource', 'Administrative Officer V', 'Chief of Hospital'].includes(currentUser.role);
+      const canGenerateSuggestionQr = currentUser?.id === 'emp-admin' &&
+        currentUser.role === 'Admin' &&
+        currentUser.status === 'Approved';
       const profilePositionTitleOptions = [...new Set(
         [profileForm.title, ...positionTitles.map(item => item.title)]
           .filter(title => typeof title === 'string' && title.trim())
@@ -2561,6 +2591,27 @@
         }
       };
 
+      const refreshSuggestions = async () => {
+        if (!currentUser) return;
+        setSuggestionsLoading(true);
+        try {
+          const path = IS_LOCAL_DEMO
+            ? `suggestions?userId=${encodeURIComponent(currentUser.id)}`
+            : 'suggestions';
+          const result = await api(path);
+          if (!Array.isArray(result.suggestions)) {
+            throw new Error('The suggestion list returned invalid data.');
+          }
+          setSuggestions(result.suggestions);
+          setSuggestionsError('');
+        } catch (error) {
+          console.error('Failed to load suggestions:', error);
+          setSuggestionsError(error.message || 'Unable to load suggestions.');
+        } finally {
+          setSuggestionsLoading(false);
+        }
+      };
+
       useEffect(() => {
         const handleOnline = () => {
           setApiAvailability(true);
@@ -2638,6 +2689,11 @@
         const timer = setInterval(loadData, 15000);
         return () => clearInterval(timer);
       }, [isAuthenticated, isOnline]);
+
+      useEffect(() => {
+        if (activeTab !== 'suggestions' || !isAuthenticated || !currentUser) return;
+        refreshSuggestions();
+      }, [activeTab, isAuthenticated, currentUser?.id, isLocalDemo]);
 
       // Keep the saved session available for offline access on this device.
       useEffect(() => {
@@ -2790,11 +2846,19 @@
       };
 
       const openSalaryPortal = () => {
-        setSalaryPortalReturnTab(activeTab === 'salary-portal' ? 'dashboard' : activeTab);
+        setPortalReturnTab(activeTab === 'salary-portal' ? 'dashboard' : activeTab);
         setActiveTab('salary-portal');
       };
 
-      const closeSalaryPortal = () => setActiveTab(salaryPortalReturnTab);
+      const closeSalaryPortal = () => setActiveTab(portalReturnTab);
+
+      const openIipPortal = () => {
+        if (currentUser.role !== 'Employee') return;
+        setPortalReturnTab(activeTab === 'iip-portal' ? 'dashboard' : activeTab);
+        setActiveTab('iip-portal');
+      };
+
+      const closeIipPortal = () => setActiveTab(portalReturnTab);
 
       const loadTetrisLeaderboard = async () => {
         try {
@@ -4103,7 +4167,7 @@
         });
       }, [dataLoaded, currentUser?.id, userUnreadNotifs, deviceNotificationsEnabled]);
 
-      if (authChecking) {
+      if (authChecking && !isPublicSuggestionPage) {
         return (
           <div className="min-h-screen flex items-center justify-center bg-slate-950 text-slate-300 text-sm">
             Checking your session...
@@ -4194,6 +4258,90 @@
         } finally {
           setSavingLeaveCreditUser(null);
         }
+      };
+
+      const handlePublicSuggestionSubmit = async event => {
+        event.preventDefault();
+        if (submittingPublicSuggestion) return;
+        setSubmittingPublicSuggestion(true);
+        setPublicSuggestionError('');
+        try {
+          await api('suggestions', {
+            method: 'POST',
+            body: {
+              category: publicSuggestionCategory,
+              subject: publicSuggestionSubject,
+              details: publicSuggestionDetails,
+              website: publicSuggestionWebsite
+            }
+          });
+          setPublicSuggestionSubmitted(true);
+          setPublicSuggestionSubject('');
+          setPublicSuggestionDetails('');
+          setPublicSuggestionWebsite('');
+        } catch (error) {
+          console.error('Could not submit public suggestion:', error);
+          setPublicSuggestionError(error.message || 'Unable to submit your suggestion.');
+        } finally {
+          setSubmittingPublicSuggestion(false);
+        }
+      };
+
+      const generateSuggestionQr = async () => {
+        setSuggestionQrLoading(true);
+        setSuggestionQrError('');
+        try {
+          const result = await api('suggestions/qr', {
+            method: 'POST',
+            body: { userId: currentUser.id }
+          });
+          if (
+            typeof result.url !== 'string' ||
+            typeof result.dataUrl !== 'string' ||
+            !result.dataUrl.startsWith('data:image/png;base64,')
+          ) {
+            throw new Error('The QR code service returned invalid data.');
+          }
+          setSuggestionQr(result);
+        } catch (error) {
+          console.error('Could not generate suggestion QR code:', error);
+          setSuggestionQrError(error.message || 'Unable to generate the QR code.');
+        } finally {
+          setSuggestionQrLoading(false);
+        }
+      };
+
+      const saveSuggestionReview = async suggestion => {
+        if (!canReviewSuggestions || savingSuggestionId) return;
+        setSavingSuggestionId(suggestion.id);
+        try {
+          const path = `suggestions/${encodeURIComponent(suggestion.id)}`;
+          const updated = await api(path, {
+            method: 'PUT',
+            body: {
+              userId: currentUser.id,
+              status: suggestion.status,
+              resolutionNote: suggestion.resolutionNote || ''
+            }
+          });
+          setSuggestions(current => current.map(item =>
+            item.id === suggestion.id ? { ...item, ...updated } : item
+          ));
+          triggerToast('Suggestion review saved.');
+        } catch (error) {
+          console.error('Could not save suggestion review:', error);
+          triggerToast(`Could not save suggestion review: ${error.message}`, 'error');
+        } finally {
+          setSavingSuggestionId(null);
+        }
+      };
+
+      const handlePublicSuggestionReset = () => {
+        setPublicSuggestionSubmitted(false);
+        setPublicSuggestionCategory(SUGGESTION_CATEGORIES[0]);
+        setPublicSuggestionSubject('');
+        setPublicSuggestionDetails('');
+        setPublicSuggestionError('');
       };
 
       const handlePublicChatSubmit = async event => {
@@ -4354,6 +4502,115 @@
           triggerToast('The request linked to this notification could not be found.', 'error');
         }
       };
+
+      if (isPublicSuggestionPage) {
+        return (
+          <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100 sm:px-6">
+            <section className="mx-auto w-full max-w-2xl rounded-3xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:p-8">
+              <div className="mb-6 flex items-center gap-3">
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-violet-400/25 bg-violet-500/10 text-violet-300">
+                  <Icon name="message-circle" className="h-6 w-6" />
+                </span>
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-violet-300">CoDH App</p>
+                  <h1 className="text-xl font-black text-white">Hospital Suggestions</h1>
+                </div>
+              </div>
+
+              {publicSuggestionSubmitted ? (
+                <div role="status" className="space-y-4 rounded-2xl border border-emerald-500/25 bg-emerald-950/25 p-5">
+                  <h2 className="text-base font-bold text-emerald-200">Thank you for your suggestion.</h2>
+                  <p className="text-xs leading-5 text-slate-300">Your anonymous submission has been recorded for hospital review. Suggestions are not shown on this public form.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePublicSuggestionReset}
+                      className="rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-500"
+                    >
+                      Submit another suggestion
+                    </button>
+                    <a href={window.location.pathname} className="rounded-xl border border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800">
+                      Return to app
+                    </a>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <p className="mb-5 text-xs leading-5 text-slate-400">
+                    Share a suggestion or concern about hospital transactions and services. Submissions are anonymous and reviewed by hospital staff.
+                  </p>
+                  <form onSubmit={handlePublicSuggestionSubmit} className="space-y-4">
+                    <div>
+                      <label htmlFor="public-suggestion-category" className="mb-1.5 block text-xs font-semibold text-slate-300">Category</label>
+                      <select
+                        id="public-suggestion-category"
+                        value={publicSuggestionCategory}
+                        onChange={event => setPublicSuggestionCategory(event.target.value)}
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-sm text-white focus:border-violet-400 focus:outline-none"
+                      >
+                        {SUGGESTION_CATEGORIES.map(category => <option key={category} value={category}>{category}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="public-suggestion-subject" className="mb-1.5 block text-xs font-semibold text-slate-300">Subject</label>
+                      <input
+                        id="public-suggestion-subject"
+                        type="text"
+                        value={publicSuggestionSubject}
+                        onChange={event => setPublicSuggestionSubject(event.target.value)}
+                        maxLength={120}
+                        required
+                        className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-sm text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
+                        placeholder="Briefly describe your suggestion"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="public-suggestion-details" className="mb-1.5 block text-xs font-semibold text-slate-300">Suggestion or concern</label>
+                      <textarea
+                        id="public-suggestion-details"
+                        value={publicSuggestionDetails}
+                        onChange={event => setPublicSuggestionDetails(event.target.value)}
+                        maxLength={5000}
+                        rows={6}
+                        required
+                        className="w-full resize-y rounded-xl border border-slate-700 bg-slate-950 px-3 py-3 text-sm leading-5 text-white placeholder:text-slate-500 focus:border-violet-400 focus:outline-none"
+                        placeholder="Describe the issue or how the hospital service could be improved"
+                      />
+                      <p className="mt-1 text-[10px] text-slate-500">Do not include patient names, account numbers, or other identifying information.</p>
+                    </div>
+                    <div aria-hidden="true" className="absolute -left-[10000px] h-px w-px overflow-hidden">
+                      <label htmlFor="public-suggestion-website">Website</label>
+                      <input
+                        id="public-suggestion-website"
+                        type="text"
+                        tabIndex={-1}
+                        autoComplete="off"
+                        value={publicSuggestionWebsite}
+                        onChange={event => setPublicSuggestionWebsite(event.target.value)}
+                      />
+                    </div>
+                    {publicSuggestionError && (
+                      <p role="alert" className="rounded-xl border border-rose-500/25 bg-rose-950/30 px-3 py-2.5 text-xs text-rose-200">
+                        {publicSuggestionError}
+                      </p>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={submittingPublicSuggestion || !isOnline || isApiUnavailable}
+                      className="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-bold text-white transition-colors hover:bg-violet-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {submittingPublicSuggestion ? 'Submitting…' : 'Submit anonymously'}
+                    </button>
+                    {(!isOnline || isApiUnavailable) && (
+                      <p role="status" className="text-center text-[10px] text-amber-300">Connect to the internet to submit a suggestion.</p>
+                    )}
+                  </form>
+                </>
+              )}
+            </section>
+          </main>
+        );
+      }
 
       if (!isAuthenticated) {
         return (
@@ -5009,6 +5266,16 @@
                 <span>Dashboard</span>
               </button>
 
+              <button
+                type="button"
+                onClick={() => handleNavigationClick('suggestions')}
+                aria-current={activeTab === 'suggestions' ? 'page' : undefined}
+                className={desktopSidebarNavButtonClass(activeTab === 'suggestions')}
+              >
+                <Icon name="message-circle" className={desktopSidebarNavIconClass(activeTab === 'suggestions')} />
+                <span>Suggestions</span>
+              </button>
+
               <button 
                 onClick={() => handleNavigationClick('new-request')} 
                 className={desktopSidebarNavButtonClass(activeTab === 'new-request')}
@@ -5096,7 +5363,7 @@
               )}
 
               {/* ADMIN ONLY TAB: USER MANAGEMENT */}
-              {currentUser.role === 'Admin' && (
+              {canGenerateSuggestionQr && (
                 <button 
                   onClick={() => handleNavigationClick('user-mgmt')} 
                   className={desktopSidebarNavButtonClass(activeTab === 'user-mgmt')}
@@ -5279,6 +5546,150 @@
                     ? 'Offline mode — showing saved data from this device. Changes are disabled until the app reconnects.'
                     : 'Connection unavailable — no saved data is available on this device. Connect to the internet to continue.'}
               </div>
+            )}
+            {activeTab === 'suggestions' && (
+              <section className="mx-auto w-full max-w-5xl space-y-4">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-white">Hospital Suggestions</h2>
+                    <p className="mt-1 text-xs text-slate-400">
+                      All signed-in users can view suggestions. Review notes are limited to Human Resource, Administrative Officer, and Chief accounts.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={refreshSuggestions}
+                    disabled={suggestionsLoading}
+                    className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {suggestionsLoading ? 'Refreshing…' : 'Refresh'}
+                  </button>
+                </div>
+
+                {currentUser.role === 'Admin' && (
+                  <div className="rounded-2xl border border-indigo-500/25 bg-indigo-950/30 p-4 sm:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold text-white">Public Suggestion QR Code</h3>
+                        <p className="mt-1 max-w-2xl text-xs text-slate-400">
+                          Generate a shareable link and QR code for the anonymous hospital suggestion form.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={generateSuggestionQr}
+                        disabled={suggestionQrLoading}
+                        className="rounded-xl bg-indigo-500 px-4 py-2.5 text-xs font-bold text-white transition-colors hover:bg-indigo-400 disabled:opacity-50"
+                      >
+                        {suggestionQrLoading ? 'Generating…' : suggestionQr ? 'Regenerate QR Code' : 'Generate QR Code'}
+                      </button>
+                    </div>
+                    {suggestionQrError && (
+                      <p role="alert" className="mt-3 text-xs text-rose-300">{suggestionQrError}</p>
+                    )}
+                    {suggestionQr && (
+                      <div className="mt-4 flex flex-col items-start gap-4 rounded-xl border border-slate-700 bg-slate-950/70 p-3 sm:flex-row sm:items-center">
+                        <img
+                          src={suggestionQr.dataUrl}
+                          alt="QR code linking to the public hospital suggestion form"
+                          className="h-48 w-48 rounded-lg bg-white p-2"
+                        />
+                        <div className="min-w-0 space-y-2">
+                          <p className="text-xs font-semibold text-slate-200">Share this link or scan the QR code:</p>
+                          <a
+                            href={suggestionQr.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="block break-all text-xs text-indigo-300 underline underline-offset-2 hover:text-indigo-200"
+                          >
+                            {suggestionQr.url}
+                          </a>
+                          <p className="text-[10px] text-slate-500">The link opens the anonymous form; submitted suggestions are not displayed publicly.</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {suggestionsError && (
+                  <p role="alert" className="rounded-xl border border-rose-500/25 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
+                    {suggestionsError}
+                  </p>
+                )}
+
+                {suggestionsLoading && suggestions.length === 0 ? (
+                  <p className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">Loading suggestions…</p>
+                ) : suggestions.length === 0 ? (
+                  <p className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">No suggestions have been submitted yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {suggestions.map(suggestion => (
+                      <article key={suggestion.id} className="rounded-2xl border border-slate-800 bg-slate-950/70 p-4 sm:p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-bold uppercase tracking-wide text-indigo-300">{suggestion.category}</p>
+                            <h3 className="mt-1 break-words text-sm font-bold text-white">{suggestion.subject}</h3>
+                            <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-5 text-slate-300">{suggestion.details}</p>
+                            <time className="mt-3 block text-[10px] text-slate-500" dateTime={suggestion.createdAt}>
+                              Submitted {new Intl.DateTimeFormat('en-PH', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(suggestion.createdAt))}
+                            </time>
+                          </div>
+                          <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                            suggestion.status === 'Addressed'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : suggestion.status === 'Closed'
+                                ? 'bg-slate-700 text-slate-300'
+                                : suggestion.status === 'In Review'
+                                  ? 'bg-amber-500/15 text-amber-300'
+                                  : 'bg-sky-500/15 text-sky-300'
+                          }`}>
+                            {suggestion.status}
+                          </span>
+                        </div>
+                        {canReviewSuggestions && (
+                          <div className="mt-4 grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-[minmax(0,0.65fr)_minmax(0,1.35fr)_auto] sm:items-end">
+                            <div>
+                              <label htmlFor={`suggestion-status-${suggestion.id}`} className="mb-1 block text-[10px] font-semibold text-slate-400">Review status</label>
+                              <select
+                                id={`suggestion-status-${suggestion.id}`}
+                                value={suggestion.status}
+                                onChange={event => setSuggestions(current => current.map(item =>
+                                  item.id === suggestion.id ? { ...item, status: event.target.value } : item
+                                ))}
+                                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                              >
+                                {SUGGESTION_STATUSES.map(status => <option key={status} value={status}>{status}</option>)}
+                              </select>
+                            </div>
+                            <div>
+                              <label htmlFor={`suggestion-note-${suggestion.id}`} className="mb-1 block text-[10px] font-semibold text-slate-400">Internal resolution note</label>
+                              <textarea
+                                id={`suggestion-note-${suggestion.id}`}
+                                value={suggestion.resolutionNote || ''}
+                                maxLength={5000}
+                                rows={2}
+                                onChange={event => setSuggestions(current => current.map(item =>
+                                  item.id === suggestion.id ? { ...item, resolutionNote: event.target.value } : item
+                                ))}
+                                className="w-full resize-y rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                                placeholder="Record follow-up or resolution notes for reviewers"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => saveSuggestionReview(suggestion)}
+                              disabled={savingSuggestionId !== null}
+                              className="rounded-lg bg-indigo-500 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-indigo-400 disabled:opacity-50"
+                            >
+                              {savingSuggestionId === suggestion.id ? 'Saving…' : 'Save review'}
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
             )}
             {(activeTab === 'profile' || activeTab === 'mini-games') && (
               <div className="w-full max-w-4xl mx-auto space-y-5 sm:space-y-6">
@@ -6029,6 +6440,30 @@
                       <span className="min-w-0 flex-1">Salary Portal</span>
                       <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleNavigationClick('suggestions')}
+                      className="group flex min-h-16 items-center justify-between gap-2 rounded-2xl border border-violet-500/25 bg-violet-950/40 px-3 text-left text-xs font-bold text-slate-200 shadow-sm transition hover:border-violet-400/50 hover:bg-slate-900 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400"
+                    >
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-violet-400/25 bg-violet-500/10 text-violet-300 shadow-inner">
+                        <Icon name="message-circle" className="h-6 w-6 transition-transform group-hover:scale-110" />
+                      </span>
+                      <span className="min-w-0 flex-1">Suggestions</span>
+                      <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
+                    </button>
+                    {currentUser.role === 'Employee' && (
+                      <button
+                        type="button"
+                        onClick={openIipPortal}
+                        className="group flex min-h-16 items-center justify-between gap-2 rounded-2xl border border-cyan-500/25 bg-cyan-950/40 px-3 text-left text-xs font-bold text-slate-200 shadow-sm transition hover:border-cyan-400/50 hover:bg-slate-900 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/25 bg-cyan-500/10 text-cyan-300 shadow-inner">
+                          <Icon name="globe" className="h-6 w-6 transition-transform group-hover:scale-110" />
+                        </span>
+                        <span className="min-w-0 flex-1">IIP Portal</span>
+                        <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
+                      </button>
+                    )}
                     {canManageLeaveCredits && (
                       <button
                         type="button"
@@ -7272,6 +7707,33 @@
               <iframe
                 title="Salary Portal"
                 src={salaryPortalUrl}
+                className="min-h-0 w-full flex-1 border-0 bg-white"
+                referrerPolicy="no-referrer"
+              />
+            </section>
+          )}
+
+          {activeTab === 'iip-portal' && currentUser.role === 'Employee' && (
+            <section
+              className="fixed inset-0 z-[60] flex h-[100dvh] w-screen flex-col overflow-hidden bg-slate-950"
+              role="dialog"
+              aria-modal="true"
+              aria-label="IIP portal"
+            >
+              <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-950 px-3 sm:px-5">
+                <h2 className="text-sm font-bold text-white">IIP Portal</h2>
+                <button
+                  type="button"
+                  onClick={closeIipPortal}
+                  className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-700 px-3 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800"
+                >
+                  <Icon name="x" className="h-4 w-4" />
+                  <span>Back to app</span>
+                </button>
+              </header>
+              <iframe
+                title="IIP Portal"
+                src={iipPortalUrl}
                 className="min-h-0 w-full flex-1 border-0 bg-white"
                 referrerPolicy="no-referrer"
               />

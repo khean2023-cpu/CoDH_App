@@ -23,6 +23,7 @@ type CollectionName =
   | "positionTitles"
   | "publicChatMessages"
   | "publicChatPresence"
+  | "suggestions"
   | "spaceInvadersScores"
   | "sessions";
 
@@ -144,6 +145,15 @@ const definitions: Record<CollectionName, CollectionDefinition> = {
     jsonColumns: [],
     dateColumns: ["lastSeenAt"],
     upsertColumn: "userId",
+  },
+  suggestions: {
+    table: "suggestions",
+    columns: [
+      "id", "category", "subject", "details", "status", "resolutionNote", "reviewedBy",
+      "createdAt", "updatedAt",
+    ],
+    jsonColumns: [],
+    dateColumns: ["createdAt", "updatedAt"],
   },
   spaceInvadersScores: {
     table: "space_invaders_scores",
@@ -292,6 +302,17 @@ const schemaStatements = [
     user_id TEXT PRIMARY KEY,
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  `CREATE TABLE IF NOT EXISTS suggestions (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    details TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'New',
+    resolution_note TEXT,
+    reviewed_by TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
   "ALTER TABLE public_chat_messages ADD COLUMN IF NOT EXISTS sender_avatar TEXT",
   "CREATE INDEX IF NOT EXISTS requests_applicant_idx ON requests (applicant_id)",
   "CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications (user_id)",
@@ -301,6 +322,7 @@ const schemaStatements = [
   "CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions (expires_at)",
   "CREATE INDEX IF NOT EXISTS public_chat_messages_created_idx ON public_chat_messages (created_at DESC, id DESC)",
   "CREATE INDEX IF NOT EXISTS public_chat_presence_last_seen_idx ON public_chat_presence (last_seen_at DESC)",
+  "CREATE INDEX IF NOT EXISTS suggestions_created_idx ON suggestions (created_at DESC)",
 ];
 
 const toSnakeCase = (value: string) => value.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);

@@ -17,12 +17,14 @@
     "@capacitor/android": "^8.6.2",
     "@capacitor/core": "^8.6.2",
     "@capacitor/local-notifications": "^8.0.0",
+    "@neondatabase/serverless": "^1.0.2",
     "@vercel/blob": "2.4.0",
-    "@neondatabase/serverless": "^1.0.2"
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.6.2",
     "@types/node": "^22.15.30",
+    "@types/qrcode": "^1.5.6",
     "typescript": "^5.9.3"
   }
 }

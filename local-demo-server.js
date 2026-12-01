@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import QRCode from "qrcode";
 
 const root = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const dataFile = resolve(root, "local-demo-data.json");
@@ -51,6 +52,7 @@ const initialState = () => ({
   requests: [],
   notifications: [],
   archives: [],
+  suggestions: [],
   publicChatMessages: [],
   spaceInvadersScores: [],
   positionTitles: [],
@@ -61,6 +63,7 @@ const initialState = () => ({
 const state = existsSync(dataFile) ? JSON.parse(readFileSync(dataFile, "utf8")) : initialState();
 const publicChatPresence = new Map();
 state.profileMedia ||= {};
+state.suggestions ||= [];
 state.publicChatMessages ||= [];
 state.spaceInvadersScores ||= [];
 const saveState = () => writeFileSync(dataFile, JSON.stringify(state, null, 2));
@@ -209,6 +212,115 @@ const server = createServer(async (req, res) => {
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (parts[0] === "api") {
       const [, resource, id, action] = parts;
+
+      if (resource === "suggestions" && req.method === "POST" && !id) {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const category = typeof body.category === "string" ? body.category.trim() : "";
+        const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+        const details = typeof body.details === "string" ? body.details.trim() : "";
+        const validCategories = [
+          "Hospital Transactions & Services",
+          "Patient Care",
+          "Staff & Customer Service",
+          "Facilities & Equipment",
+          "Other",
+        ];
+        if (typeof body.website === "string" && body.website.trim()) {
+          return fail(res, "The suggestion could not be accepted.");
+        }
+        if (!validCategories.includes(category)) return fail(res, "Choose a valid suggestion category.");
+        if (!subject || subject.length > 120) return fail(res, "Enter a subject of 120 characters or fewer.");
+        if (!details || details.length > 5000) return fail(res, "Enter details of 5,000 characters or fewer.");
+
+        const now = new Date().toISOString();
+        const created = {
+          id: `SUG-${Date.now()}-${randomBytes(4).toString("hex")}`,
+          category,
+          subject,
+          details,
+          status: "New",
+          resolutionNote: "",
+          reviewedBy: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        state.suggestions.unshift(created);
+        saveState();
+        return json(res, { id: created.id, status: created.status }, 201);
+      }
+
+      if (resource === "suggestions" && id === "qr" && req.method === "POST") {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const actor = state.users.find(user =>
+          user.id === String(body.userId || "") &&
+          user.id === "emp-admin" &&
+          user.role === "Admin" &&
+          user.status === "Approved",
+        );
+        if (!actor) return fail(res, "Only the approved System Admin account can generate a suggestion QR code.", 403);
+        const suggestionUrl = new URL(`http://${req.headers.host || "127.0.0.1"}`);
+        suggestionUrl.pathname = "/";
+        suggestionUrl.search = "?public-suggestions=1";
+        const dataUrl = await QRCode.toDataURL(suggestionUrl.toString(), {
+          errorCorrectionLevel: "M",
+          margin: 2,
+          width: 320,
+        });
+        return json(res, { url: suggestionUrl.toString(), dataUrl });
+      }
+
+      if (resource === "suggestions" && req.method === "GET" && !id) {
+        const userId = url.searchParams.get("userId");
+        const actor = state.users.find(user =>
+          user.id === userId && user.status === "Approved",
+        );
+        if (!actor) return fail(res, "Sign in with an approved account to view suggestions.", 401);
+        const isReviewer = ["Human Resource", "Administrative Officer V", "Chief of Hospital"].includes(actor.role);
+        const records = state.suggestions
+          .slice()
+          .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)))
+          .slice(0, 500)
+          .map(({ id: suggestionId, category, subject, details, status, resolutionNote, createdAt, updatedAt }) => ({
+            id: suggestionId,
+            category,
+            subject,
+            details,
+            status,
+            createdAt,
+            updatedAt,
+            ...(isReviewer ? { resolutionNote: resolutionNote || "" } : {}),
+          }));
+        return json(res, { suggestions: records });
+      }
+
+      if (resource === "suggestions" && id && req.method === "PUT") {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const reviewerRoles = ["Human Resource", "Administrative Officer V", "Chief of Hospital"];
+        const actor = state.users.find(user =>
+          user.id === String(body.userId || "") &&
+          reviewerRoles.includes(user.role) &&
+          user.status === "Approved",
+        );
+        if (!actor) return fail(res, "Only Human Resource, Administrative Officer, and Chief accounts can review suggestions.", 403);
+        const statuses = ["New", "In Review", "Addressed", "Closed"];
+        const status = String(body.status || "");
+        const resolutionNote = typeof body.resolutionNote === "string" ? body.resolutionNote.trim() : "";
+        if (!statuses.includes(status)) return fail(res, "Choose a valid suggestion status.");
+        if (resolutionNote.length > 5000) return fail(res, "Resolution notes must be 5,000 characters or fewer.");
+        const suggestion = state.suggestions.find(item => item.id === id);
+        if (!suggestion) return fail(res, "Suggestion not found.", 404);
+        suggestion.status = status;
+        suggestion.resolutionNote = resolutionNote;
+        suggestion.reviewedBy = actor.id;
+        suggestion.updatedAt = new Date().toISOString();
+        saveState();
+        return json(res, {
+          id,
+          status: suggestion.status,
+          resolutionNote: suggestion.resolutionNote,
+          updatedAt: suggestion.updatedAt,
+        });
+      }
 
       if (resource === "market" && id === "psei" && req.method === "GET") {
         if (pseiQuoteCache && pseiQuoteCache.expiresAt > Date.now()) {
