@@ -1839,6 +1839,8 @@
       const [suggestions, setSuggestions] = useState([]);
       const [suggestionsLoading, setSuggestionsLoading] = useState(false);
       const [suggestionsError, setSuggestionsError] = useState('');
+      const [suggestionMonthFilter, setSuggestionMonthFilter] = useState('');
+      const [suggestionStatusFilter, setSuggestionStatusFilter] = useState('');
       const [savingSuggestionId, setSavingSuggestionId] = useState(null);
       const [suggestionQr, setSuggestionQr] = useState(null);
       const [suggestionQrLoading, setSuggestionQrLoading] = useState(false);
@@ -2147,6 +2149,24 @@
         const match = String(request?.dateFiled || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:,|$)/);
         return match ? `${match[3]}-${match[1].padStart(2, '0')}` : null;
       };
+      const getSuggestionMonthKey = suggestion => {
+        const date = new Date(suggestion?.createdAt);
+        if (Number.isNaN(date.getTime())) return null;
+        const parts = new Intl.DateTimeFormat('en-PH', {
+          timeZone: 'Asia/Manila',
+          year: 'numeric',
+          month: '2-digit'
+        }).formatToParts(date);
+        const year = parts.find(part => part.type === 'year')?.value;
+        const month = parts.find(part => part.type === 'month')?.value;
+        return year && month ? `${year}-${month}` : null;
+      };
+      const formatSuggestionMonth = monthValue =>
+        new Intl.DateTimeFormat('en-PH', {
+          timeZone: 'Asia/Manila',
+          month: 'long',
+          year: 'numeric'
+        }).format(new Date(`${monthValue}-15T12:00:00+08:00`));
       const isRequestLapsed = request =>
         Boolean(request?.lapsed) ||
         (request?.status !== 'Approved' && request?.status !== 'Rejected' &&
@@ -2222,6 +2242,13 @@
       const canGenerateSuggestionQr = currentUser?.id === 'emp-admin' &&
         currentUser.role === 'Admin' &&
         currentUser.status === 'Approved';
+      const suggestionMonthOptions = [...new Set(
+        suggestions.map(getSuggestionMonthKey).filter(Boolean)
+      )].sort((a, b) => b.localeCompare(a));
+      const filteredSuggestions = suggestions.filter(suggestion =>
+        (!suggestionMonthFilter || getSuggestionMonthKey(suggestion) === suggestionMonthFilter) &&
+        (!suggestionStatusFilter || suggestion.status === suggestionStatusFilter)
+      );
       const profilePositionTitleOptions = [...new Set(
         [profileForm.title, ...positionTitles.map(item => item.title)]
           .filter(title => typeof title === 'string' && title.trim())
@@ -4527,11 +4554,8 @@
                       onClick={handlePublicSuggestionReset}
                       className="rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-500"
                     >
-                      Submit another suggestion
+                      Submit another response
                     </button>
-                    <a href={window.location.pathname} className="rounded-xl border border-slate-700 px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800">
-                      Return to app
-                    </a>
                   </div>
                 </div>
               ) : (
@@ -5617,13 +5641,49 @@
                   </p>
                 )}
 
+                {suggestions.length > 0 && (
+                  <div className="grid gap-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
+                    <div>
+                      <label htmlFor="suggestion-month-filter" className="mb-1 block text-[10px] font-semibold text-slate-400">Month</label>
+                      <select
+                        id="suggestion-month-filter"
+                        value={suggestionMonthFilter}
+                        onChange={event => setSuggestionMonthFilter(event.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                      >
+                        <option value="">All months</option>
+                        {suggestionMonthOptions.map(month => (
+                          <option key={month} value={month}>{formatSuggestionMonth(month)}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="suggestion-status-filter" className="mb-1 block text-[10px] font-semibold text-slate-400">Status</label>
+                      <select
+                        id="suggestion-status-filter"
+                        value={suggestionStatusFilter}
+                        onChange={event => setSuggestionStatusFilter(event.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                      >
+                        <option value="">All statuses</option>
+                        {SUGGESTION_STATUSES.map(status => <option key={status} value={status}>{status}</option>)}
+                      </select>
+                    </div>
+                    <p role="status" className="text-[10px] text-slate-500 sm:pb-2">
+                      Showing {filteredSuggestions.length} of {suggestions.length}
+                    </p>
+                  </div>
+                )}
+
                 {suggestionsLoading && suggestions.length === 0 ? (
                   <p className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">Loading suggestions…</p>
                 ) : suggestions.length === 0 ? (
                   <p className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">No suggestions have been submitted yet.</p>
+                ) : filteredSuggestions.length === 0 ? (
+                  <p className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">No suggestions match these filters.</p>
                 ) : (
                   <div className="space-y-3">
-                    {suggestions.map(suggestion => (
+                    {filteredSuggestions.map(suggestion => (
                       <article key={suggestion.id} className="rounded-2xl border border-slate-800 bg-slate-950/70 p-4 sm:p-5">
                         <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="min-w-0">

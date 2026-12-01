@@ -46,7 +46,8 @@ anonymous hospital suggestions. The public form accepts service categories, a
 subject, and details without collecting submitter identity. Signed-in accounts
 can read submitted suggestions; Human Resource, Administrative Officer V, and
 Chief of Hospital accounts can update review status and internal resolution
-notes.
+notes. The suggestions view can be filtered by submission month and review
+status.
 
 Leave applications use the CSC Form No. 6 for Permanent accounts. Contract of
 Service accounts use a separate leave form with unpaid leave types, purpose,
