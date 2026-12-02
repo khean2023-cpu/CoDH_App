@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CoDH App">
   <meta name="application-name" content="CoDH App">
-  <meta name="app-version" content="1.33">
+  <meta name="app-version" content="1.34">
   <script>
     (() => {
       document.documentElement.classList.add('app-launching');
@@ -1667,6 +1667,80 @@
       confirmNewPassword: ''
     });
 
+    function SixDigitPinInput({ id, name, label, value, onChange }) {
+      const inputRefs = useRef([]);
+      const digits = String(value || '').split('');
+      const focusInput = index => inputRefs.current[index]?.focus();
+      const fillFrom = (startIndex, rawValue) => {
+        const enteredDigits = String(rawValue).replace(/\D/g, '').slice(0, 6 - startIndex);
+        if (!enteredDigits) return;
+        const nextDigits = String(value || '').padEnd(6, ' ').split('');
+        enteredDigits.split('').forEach((digit, offset) => {
+          nextDigits[startIndex + offset] = digit;
+        });
+        onChange(nextDigits.join('').replace(/\s/g, ''));
+        focusInput(Math.min(startIndex + enteredDigits.length, 5));
+      };
+
+      return (
+        <div>
+          <label id={`${id}-label`} className="text-xs text-slate-300 block mb-1">{label}</label>
+          <div role="group" aria-labelledby={`${id}-label`} className="flex w-full justify-between gap-1">
+            {Array.from({ length: 6 }, (_, index) => (
+              <input
+                key={index}
+                ref={element => { inputRefs.current[index] = element; }}
+                id={`${id}-${index + 1}`}
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]"
+                maxLength={1}
+                required
+                autoComplete="off"
+                aria-label={`${label}, digit ${index + 1} of 6`}
+                value={digits[index] || ''}
+                onChange={event => {
+                  if (event.target.value) fillFrom(index, event.target.value);
+                  else {
+                    const nextDigits = String(value || '').padEnd(6, ' ').split('');
+                    nextDigits[index] = ' ';
+                    onChange(nextDigits.join('').replace(/\s/g, ''));
+                  }
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'ArrowLeft' && index > 0) {
+                    event.preventDefault();
+                    focusInput(index - 1);
+                  } else if (event.key === 'ArrowRight' && index < 5) {
+                    event.preventDefault();
+                    focusInput(index + 1);
+                  } else if (event.key === 'Backspace') {
+                    event.preventDefault();
+                    const nextDigits = String(value || '').padEnd(6, ' ').split('');
+                    const targetIndex = digits[index] ? index : Math.max(0, index - 1);
+                    nextDigits[targetIndex] = ' ';
+                    onChange(nextDigits.join('').replace(/\s/g, ''));
+                    focusInput(targetIndex);
+                  } else if (event.key === 'Delete') {
+                    event.preventDefault();
+                    const nextDigits = String(value || '').padEnd(6, ' ').split('');
+                    nextDigits[index] = ' ';
+                    onChange(nextDigits.join('').replace(/\s/g, ''));
+                  }
+                }}
+                onPaste={event => {
+                  event.preventDefault();
+                  fillFrom(index, event.clipboardData.getData('text'));
+                }}
+                className="h-11 min-w-0 max-w-10 flex-1 rounded-lg border border-slate-700 bg-slate-950 text-center text-lg font-semibold text-white focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/30"
+              />
+            ))}
+          </div>
+          <input type="hidden" name={name} value={value} />
+        </div>
+      );
+    }
+
     function App() {
       const appVersion = document.querySelector('meta[name="app-version"]').content;
       const isPublicSuggestionPage = new URLSearchParams(window.location.search).get('public-suggestions') === '1';
@@ -1822,6 +1896,9 @@
       
       const [loginEmail, setLoginEmail] = useState('');
       const [loginPassword, setLoginPassword] = useState('');
+      const [securityPinStep, setSecurityPinStep] = useState(null);
+      const [securityPin, setSecurityPin] = useState('');
+      const [securityPinConfirm, setSecurityPinConfirm] = useState('');
 
       const [regForm, setRegForm] = useState({
         lastName: '', firstName: '', middleName: '', position: '', employmentType: 'Contract of Service',
@@ -2670,12 +2747,12 @@
               if (savedSession?.user) {
                 setDataLoaded(false);
                 setCurrentUser(savedSession.user);
-                setIsAuthenticated(true);
+                setSecurityPinStep(savedSession.user.hasSecurityPin ? 'unlock' : 'setup');
               }
             } else if (session?.id) {
               setDataLoaded(false);
               setCurrentUser(session);
-              setIsAuthenticated(true);
+              setSecurityPinStep(session.hasSecurityPin ? 'unlock' : 'setup');
             }
           } catch (err) {
             console.error('Failed to restore session:', err);
@@ -2686,7 +2763,7 @@
                 if (!cancelled && restored) {
                   setIsLocalDemo(Boolean(savedSession.localDemo));
                   setCurrentUser(savedSession.user);
-                  setIsAuthenticated(true);
+                  setSecurityPinStep(savedSession.user.hasSecurityPin ? 'unlock' : 'setup');
                 } else if (!cancelled) {
                   localStorage.removeItem(SESSION_KEY);
                 }
@@ -2724,12 +2801,12 @@
 
       // Keep the saved session available for offline access on this device.
       useEffect(() => {
-        if (isAuthenticated && currentUser) {
+        if (currentUser && (isAuthenticated || securityPinStep)) {
           localStorage.setItem(SESSION_KEY, JSON.stringify({ user: currentUser, activeTab, localDemo: isLocalDemo }));
         } else {
           localStorage.removeItem(SESSION_KEY);
         }
-      }, [isLocalDemo, isAuthenticated, currentUser, activeTab]);
+      }, [isLocalDemo, isAuthenticated, currentUser, activeTab, securityPinStep]);
 
       // End a restored session if the account was removed or is no longer active
       useEffect(() => {
@@ -2742,6 +2819,9 @@
           });
           setIsAuthenticated(false);
           setCurrentUser(null);
+          setSecurityPinStep(null);
+          setSecurityPin('');
+          setSecurityPinConfirm('');
         }
       }, [dataLoaded, employees]);
 
@@ -3141,13 +3221,45 @@
         e.preventDefault();
         try {
           const user = await api('login', { method: 'POST', body: { email: loginEmail, password: loginPassword } });
-          setDataLoaded(false);
           setCurrentUser(user);
+          setSecurityPinStep(user.hasSecurityPin ? 'unlock' : 'setup');
+          setSecurityPin('');
+          setSecurityPinConfirm('');
+          setLoginPassword('');
+        } catch (err) {
+          triggerToast(err.message, 'error');
+        }
+      };
+
+      const handleSecurityPin = async event => {
+        event.preventDefault();
+        if (!currentUser) return;
+        if (!/^\d{6}$/.test(securityPin)) {
+          return triggerToast('Security PIN must be exactly 6 digits.', 'error');
+        }
+        if (securityPinStep === 'setup' && securityPin !== securityPinConfirm) {
+          return triggerToast('Security PINs do not match.', 'error');
+        }
+        try {
+          await api('security-pin', {
+            method: 'POST',
+            body: {
+              action: securityPinStep === 'setup' ? 'set' : 'verify',
+              pin: securityPin,
+              ...(isLocalDemo ? { userId: currentUser.id } : {}),
+            },
+          });
+          const user = { ...currentUser, hasSecurityPin: true };
+          setCurrentUser(user);
+          setDataLoaded(false);
           setFormData(createEmptyForm(user));
           setIsAuthenticated(true);
-          setLoginPassword('');
-          triggerToast(`Welcome back, ${user.name}!`);
+          setSecurityPinStep(null);
+          setSecurityPin('');
+          setSecurityPinConfirm('');
+          triggerToast(`Welcome, ${user.name}!`);
         } catch (err) {
+          setSecurityPin('');
           triggerToast(err.message, 'error');
         }
       };
@@ -3165,6 +3277,9 @@
         const requestedDept = String(regForm.dept || '').trim();
         const password = String(formValues.get('password') ?? regForm.password);
         const confirmPassword = String(formValues.get('confirmPassword') ?? regForm.confirmPassword);
+        const newSecurityPin = String(formValues.get('securityPin') ?? '');
+        const confirmSecurityPin = String(formValues.get('confirmSecurityPin') ?? '');
+        const privacyNoticeAccepted = formValues.get('privacyNoticeAccepted') === 'on';
         if (!lastName || !firstName || !position || !email || !password || !employmentType) {
           return triggerToast('Please fill in required fields.', 'error');
         }
@@ -3176,6 +3291,15 @@
         }
         if (password !== confirmPassword) {
           return triggerToast('Passwords do not match.', 'error');
+        }
+        if (!/^\d{6}$/.test(newSecurityPin)) {
+          return triggerToast('Security PIN must be exactly 6 digits.', 'error');
+        }
+        if (newSecurityPin !== confirmSecurityPin) {
+          return triggerToast('Security PINs do not match.', 'error');
+        }
+        if (!privacyNoticeAccepted) {
+          return triggerToast('Please acknowledge the privacy notice to register.', 'error');
         }
 
         let assignedDept = regForm.dept;
@@ -3192,6 +3316,8 @@
           email,
           title: position,
           password,
+          securityPin: newSecurityPin,
+          privacyNoticeAccepted,
           status: 'Pending',
           ...(IS_LOCAL_DEMO
             ? {
@@ -3219,6 +3345,8 @@
           lastName: '', firstName: '', middleName: '', position: '', employmentType: 'Contract of Service',
           email: '', role: 'Employee', dept: 'Medical Section', password: '', confirmPassword: ''
         });
+        setSecurityPin('');
+        setSecurityPinConfirm('');
         triggerToast(`Registered as ${created.role || 'Employee'}. Saved to database! Pending Admin activation.`);
         setAuthMode('signin');
       };
@@ -4654,11 +4782,68 @@
                 <p className="text-xs text-slate-400">Faster requests, transparent approvals, better hospital management.</p>
                 {(!isOnline || isApiUnavailable) && (
                   <p role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                    You need an internet connection to sign in. Previously saved data is available only for an account already signed in on this device.
+                    Connect to sign in or verify your security PIN. Previously saved data is available only in an already unlocked session on this device.
                   </p>
                 )}
               </div>
 
+              {securityPinStep ? (
+                <form onSubmit={handleSecurityPin} autoComplete="off" className="space-y-4">
+                  <div className="space-y-2 text-center">
+                    <h2 className="text-lg font-bold text-white">
+                      {securityPinStep === 'setup' ? 'Create your security PIN' : 'Enter your security PIN'}
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      {securityPinStep === 'setup'
+                        ? 'Create a six-digit PIN to protect access to this web app.'
+                        : `Welcome back, ${currentUser?.name || 'user'}. Enter your six-digit PIN to continue.`}
+                    </p>
+                  </div>
+                  <SixDigitPinInput
+                    id="security-pin"
+                    name="securityPin"
+                    label="6-digit security PIN"
+                    value={securityPin}
+                    onChange={setSecurityPin}
+                  />
+                  {securityPinStep === 'setup' && (
+                    <SixDigitPinInput
+                      id="security-pin-confirm"
+                      name="securityPinConfirm"
+                      label="Confirm security PIN"
+                      value={securityPinConfirm}
+                      onChange={setSecurityPinConfirm}
+                    />
+                  )}
+                  {(!isOnline || isApiUnavailable) && (
+                    <p role="status" className="text-xs text-amber-300">
+                      Connect to the internet to verify your PIN and unlock the app.
+                    </p>
+                  )}
+                  <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs py-3 rounded-xl shadow-lg">
+                    {securityPinStep === 'setup' ? 'Save PIN and continue' : 'Unlock app'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await api('logout', { method: 'POST' });
+                        setSecurityPinStep(null);
+                        setCurrentUser(null);
+                        setSecurityPin('');
+                        setSecurityPinConfirm('');
+                        setAuthMode('signin');
+                      } catch (error) {
+                        triggerToast(error.message, 'error');
+                      }
+                    }}
+                    className="w-full text-xs font-semibold text-slate-400 hover:text-white"
+                  >
+                    Sign in with a different account
+                  </button>
+                </form>
+              ) : (
+                <>
               <div className="grid grid-cols-2 p-1 bg-slate-950 rounded-2xl border border-slate-800">
                 <button 
                   onClick={() => setAuthMode('signin')} 
@@ -4872,10 +5057,46 @@
                       />
                     </div>
                   </div>
+                  <div className="grid grid-cols-1 gap-3">
+                    <SixDigitPinInput
+                      id="register-security-pin"
+                      name="securityPin"
+                      label="6-digit web app PIN"
+                      value={securityPin}
+                      onChange={setSecurityPin}
+                    />
+                    <SixDigitPinInput
+                      id="register-security-pin-confirm"
+                      name="confirmSecurityPin"
+                      label="Confirm PIN"
+                      value={securityPinConfirm}
+                      onChange={setSecurityPinConfirm}
+                    />
+                  </div>
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3 text-[11px] leading-relaxed text-slate-300">
+                    <p className="font-bold text-amber-200">Privacy notice</p>
+                    <p className="mt-1">
+                      Information you provide is used to manage your account and hospital administrative requests and is subject to applicable privacy policies and the Data Privacy Act of 2012 (Republic Act No. 10173). Access should be limited to authorized personnel.
+                    </p>
+                    <p className="mt-1">
+                      The hosted web app uses a configured hosted database and private file storage; data may not be physically stored within the facility. This acknowledgment does not itself guarantee legal compliance. Please contact your facility's Data Protection Officer for details about its approved hosting and retention arrangements.
+                    </p>
+                    <label className="mt-3 flex items-start gap-2 text-slate-200">
+                      <input
+                        type="checkbox"
+                        name="privacyNoticeAccepted"
+                        required
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-emerald-500"
+                      />
+                      <span>I have read and understand this privacy notice.</span>
+                    </label>
+                  </div>
                   <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs py-3 rounded-xl mt-2 transition-all shadow-lg">
                     Submit Registration Request
                   </button>
                 </form>
+              )}
+                </>
               )}
             </div>
           </div>

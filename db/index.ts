@@ -83,10 +83,11 @@ const definitions: Record<CollectionName, CollectionDefinition> = {
       "id", "name", "firstName", "middleName", "lastName", "email", "emailNormalized", "role",
       "dept", "headOfDept", "title", "employmentType", "requestedRole", "requestedDept",
       "requestedEmploymentType", "salary", "salaryHistory", "leaveCredits", "avatar",
-      "signature", "passwordHash", "status", "createdAt",
+      "signature", "passwordHash", "securityPinHash", "privacyNoticeAcceptedAt",
+      "securityPinFailedAttempts", "securityPinLockedUntil", "status", "createdAt",
     ],
     jsonColumns: ["salaryHistory", "leaveCredits"],
-    dateColumns: ["createdAt"],
+    dateColumns: ["privacyNoticeAcceptedAt", "securityPinLockedUntil", "createdAt"],
     upsertColumn: "emailNormalized",
   },
   requests: {
@@ -164,7 +165,7 @@ const definitions: Record<CollectionName, CollectionDefinition> = {
   },
   sessions: {
     table: "sessions",
-    columns: ["tokenHash", "userId", "createdAt", "expiresAt"],
+    columns: ["tokenHash", "userId", "pinVerified", "createdAt", "expiresAt"],
     jsonColumns: [],
     dateColumns: ["createdAt", "expiresAt"],
   },
@@ -193,6 +194,10 @@ const schemaStatements = [
     avatar TEXT,
     signature TEXT,
     password_hash TEXT NOT NULL,
+    security_pin_hash TEXT,
+    privacy_notice_accepted_at TIMESTAMPTZ,
+    security_pin_failed_attempts INTEGER NOT NULL DEFAULT 0,
+    security_pin_locked_until TIMESTAMPTZ,
     status TEXT NOT NULL DEFAULT 'Pending',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
@@ -200,6 +205,10 @@ const schemaStatements = [
   "ALTER TABLE users ADD COLUMN IF NOT EXISTS requested_dept TEXT",
   "ALTER TABLE users ADD COLUMN IF NOT EXISTS requested_employment_type TEXT",
   "ALTER TABLE users ADD COLUMN IF NOT EXISTS leave_credits JSONB",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS security_pin_hash TEXT",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS privacy_notice_accepted_at TIMESTAMPTZ",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS security_pin_failed_attempts INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE users ADD COLUMN IF NOT EXISTS security_pin_locked_until TIMESTAMPTZ",
   `CREATE TABLE IF NOT EXISTS requests (
     id TEXT PRIMARY KEY,
     type TEXT NOT NULL,
@@ -286,9 +295,11 @@ const schemaStatements = [
   `CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
+    pin_verified BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     expires_at TIMESTAMPTZ NOT NULL
   )`,
+  "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS pin_verified BOOLEAN NOT NULL DEFAULT false",
   `CREATE TABLE IF NOT EXISTS public_chat_messages (
     id TEXT PRIMARY KEY,
     sender_id TEXT NOT NULL,

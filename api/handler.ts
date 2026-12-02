@@ -46,6 +46,10 @@ const verifyPassword = (password: string, stored: string) => {
 const publicUser = (user: UserDocument, viewer?: UserDocument) => {
   const {
     passwordHash,
+    securityPinHash,
+    privacyNoticeAcceptedAt,
+    securityPinFailedAttempts,
+    securityPinLockedUntil,
     emailNormalized,
     createdAt,
     salary,
@@ -64,9 +68,11 @@ const publicUser = (user: UserDocument, viewer?: UserDocument) => {
       user.employmentType === "Permanent") ||
     (viewer !== undefined && canManageLeaveCredits(viewer));
   const safeLeaveCredits = canViewLeaveCredits && leaveCredits ? { leaveCredits } : {};
+  const safeSecurityPinStatus = { hasSecurityPin: Boolean(securityPinHash) };
   if (viewer && (viewer.role === "Admin" || viewer.id === user.id)) {
     return {
       ...rest,
+      ...safeSecurityPinStatus,
       salary,
       salaryHistory,
       ...(viewer.role === "Admin" ? {} : safeLeaveCredits),
@@ -76,8 +82,8 @@ const publicUser = (user: UserDocument, viewer?: UserDocument) => {
       requestedEmploymentType,
     };
   }
-  if (viewer && canManageLeaveCredits(viewer)) return { ...rest, ...safeLeaveCredits };
-  return rest;
+  if (viewer && canManageLeaveCredits(viewer)) return { ...rest, ...safeSecurityPinStatus, ...safeLeaveCredits };
+  return { ...rest, ...safeSecurityPinStatus };
 };
 
 const json = (data: unknown, status = 200, headers?: HeadersInit) => {
@@ -176,6 +182,7 @@ const getSessionUser = async (
   req: Request,
   sessions: Collection<SessionDocument>,
   users: Collection<UserDocument>,
+  allowPinLocked = false,
 ) => {
   const token = requestSessionToken(req);
   if (!token) return null;
@@ -185,6 +192,7 @@ const getSessionUser = async (
     await sessions.deleteOne({ tokenHash });
     return null;
   }
+  if (!allowPinLocked && !session.pinVerified) return null;
   const user = await users.findOne({ id: session.userId, status: "Approved" });
   if (!user) await sessions.deleteOne({ tokenHash });
   return user;
@@ -570,6 +578,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
       await sessions.insertOne({
         tokenHash: sessionHash(token),
         userId: user.id,
+        pinVerified: false,
         createdAt: new Date(),
         expiresAt: new Date(Date.now() + SESSION_MAX_AGE_SECONDS * 1000),
       });
@@ -581,6 +590,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     if (resource === "users" && method === "POST" && !id) {
       const body = await req.json().catch(() => ({}));
       const { firstName, middleName, lastName, email, password } = body;
+      const securityPin = String(body.securityPin || "");
       const title = String(body.title || "").trim();
       const requestedRole = String(body.requestedRole || "").trim();
       const requestedDept = String(body.requestedDept || "").trim();
@@ -592,6 +602,8 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         return error("Select a position title from the available list.");
       }
       if (String(password || "").length !== 6) return error("Password must be exactly 6 characters.");
+      if (!/^\d{6}$/.test(securityPin)) return error("Security PIN must be exactly 6 digits.");
+      if (body.privacyNoticeAccepted !== true) return error("Please acknowledge the privacy notice to register.");
       if (requestedRole && !VALID_REGISTRATION_ROLES.has(requestedRole)) {
         return error("Select a valid requested role.");
       }
@@ -626,6 +638,10 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         avatar: null,
         signature: null,
         passwordHash: hashPassword(String(password)),
+        securityPinHash: hashPassword(securityPin),
+        privacyNoticeAcceptedAt: new Date(),
+        securityPinFailedAttempts: 0,
+        securityPinLockedUntil: null,
         status: "Pending",
         createdAt: new Date(),
       };
@@ -652,7 +668,12 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     }
 
     if (resource === "session" && method === "GET") {
-      const sessionUser = await getSessionUser(req, sessions, users);
+      const sessionUser = await getSessionUser(req, sessions, users, true);
+      const token = requestSessionToken(req);
+      if (token) await sessions.updateOne(
+        { tokenHash: sessionHash(token) },
+        { $set: { pinVerified: false } },
+      );
       return json(sessionUser ? publicUser(sessionUser, sessionUser) : null);
     }
 
@@ -682,6 +703,59 @@ export const handleApi = async (req: Request, apiPath?: string) => {
       };
       await suggestions.insertOne(created);
       return json({ id: created.id, status: created.status }, 201);
+    }
+
+    if (resource === "security-pin" && method === "POST") {
+      const actor = await getSessionUser(req, sessions, users, true);
+      if (!actor) return error("Your session is invalid or has expired. Please sign in again.", 401);
+      const body = await readJsonObject(req);
+      const pin = String(body.pin || "");
+      const action = String(body.action || "");
+      if (!/^\d{6}$/.test(pin)) return error("Security PIN must be exactly 6 digits.");
+      const token = requestSessionToken(req);
+      if (!token) return error("Your session is invalid or has expired. Please sign in again.", 401);
+      const tokenHash = sessionHash(token);
+      if (action === "set") {
+        if (actor.securityPinHash) return error("A security PIN is already set for this account.", 409);
+        await users.updateOne(
+          { id: actor.id },
+          {
+            $set: {
+              securityPinHash: hashPassword(pin),
+              securityPinFailedAttempts: 0,
+              securityPinLockedUntil: null,
+            },
+          },
+        );
+        await sessions.updateOne({ tokenHash }, { $set: { pinVerified: true } });
+        return json({ ok: true });
+      }
+      if (action !== "verify") return error("Choose a valid security PIN action.");
+      if (!actor.securityPinHash) return error("Create a security PIN before unlocking this account.", 409);
+      if (actor.securityPinLockedUntil && actor.securityPinLockedUntil.getTime() > Date.now()) {
+        return error("Too many incorrect PIN attempts. Please try again later.", 429);
+      }
+      if (!verifyPassword(pin, actor.securityPinHash)) {
+        const failedAttempts = (actor.securityPinFailedAttempts || 0) + 1;
+        const lockedUntil = failedAttempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
+        await users.updateOne(
+          { id: actor.id },
+          { $set: {
+            securityPinFailedAttempts: lockedUntil ? 0 : failedAttempts,
+            securityPinLockedUntil: lockedUntil,
+          } },
+        );
+        return error(
+          lockedUntil ? "Too many incorrect PIN attempts. Please try again in 15 minutes." : "Incorrect security PIN.",
+          lockedUntil ? 429 : 401,
+        );
+      }
+      await users.updateOne(
+        { id: actor.id },
+        { $set: { securityPinFailedAttempts: 0, securityPinLockedUntil: null } },
+      );
+      await sessions.updateOne({ tokenHash }, { $set: { pinVerified: true } });
+      return json({ ok: true });
     }
 
     const actor = await getSessionUser(req, sessions, users);

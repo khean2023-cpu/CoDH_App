@@ -49,6 +49,10 @@ export interface UserDocument {
   avatar?: string | null;
   signature?: string | null;
   passwordHash: string;
+  securityPinHash?: string | null;
+  privacyNoticeAcceptedAt?: Date | null;
+  securityPinFailedAttempts?: number;
+  securityPinLockedUntil?: Date | null;
   status: string;
   createdAt: Date;
 }
@@ -198,6 +202,7 @@ export interface SuggestionDocument {
 export interface SessionDocument {
   tokenHash: string;
   userId: string;
+  pinVerified?: boolean;
   createdAt: Date;
   expiresAt: Date;
 }

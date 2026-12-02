@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import QRCode from "qrcode";
 
@@ -187,7 +187,21 @@ const json = (res, body, status = 200) => {
   res.end(JSON.stringify(body));
 };
 const fail = (res, message, status = 400) => json(res, { error: message }, status);
-const publicUser = ({ password, ...user }) => user;
+const hashSecurityPin = pin => {
+  const salt = randomBytes(16).toString("hex");
+  return `${salt}:${scryptSync(pin, salt, 64).toString("hex")}`;
+};
+const verifySecurityPin = (pin, stored) => {
+  const [salt, hash] = String(stored || "").split(":");
+  if (!salt || !hash) return false;
+  const expected = Buffer.from(hash, "hex");
+  const actual = scryptSync(pin, salt, 64);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+};
+const publicUser = ({ password, securityPinHash, privacyNoticeAcceptedAt, securityPinFailedAttempts, securityPinLockedUntil, ...user }) => ({
+  ...user,
+  hasSecurityPin: Boolean(securityPinHash),
+});
 let pseiQuoteCache = null;
 let currencyRatesCache = null;
 const readBody = (req, limit = 1024 * 1024) => new Promise((resolveBody, reject) => {
@@ -571,6 +585,45 @@ const server = createServer(async (req, res) => {
         return json(res, { ok: true });
       }
 
+      if (resource === "security-pin" && req.method === "POST") {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const user = state.users.find(item =>
+          item.id === String(body.userId || "") && item.status === "Approved",
+        );
+        if (!user) return fail(res, "Sign in with an approved account to manage its security PIN.", 401);
+        const pin = String(body.pin || "");
+        if (!/^\d{6}$/.test(pin)) return fail(res, "Security PIN must be exactly 6 digits.");
+        if (body.action === "set") {
+          if (user.securityPinHash) return fail(res, "A security PIN is already set for this account.", 409);
+          user.securityPinHash = hashSecurityPin(pin);
+          user.securityPinFailedAttempts = 0;
+          user.securityPinLockedUntil = null;
+          saveState();
+          return json(res, { ok: true });
+        }
+        if (body.action !== "verify") return fail(res, "Choose a valid security PIN action.");
+        if (!user.securityPinHash) return fail(res, "Create a security PIN before unlocking this account.", 409);
+        if (user.securityPinLockedUntil && new Date(user.securityPinLockedUntil).getTime() > Date.now()) {
+          return fail(res, "Too many incorrect PIN attempts. Please try again later.", 429);
+        }
+        if (!verifySecurityPin(pin, user.securityPinHash)) {
+          const failedAttempts = (user.securityPinFailedAttempts || 0) + 1;
+          if (failedAttempts >= 5) {
+            user.securityPinFailedAttempts = 0;
+            user.securityPinLockedUntil = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+            saveState();
+            return fail(res, "Too many incorrect PIN attempts. Please try again in 15 minutes.", 429);
+          }
+          user.securityPinFailedAttempts = failedAttempts;
+          saveState();
+          return fail(res, "Incorrect security PIN.", 401);
+        }
+        user.securityPinFailedAttempts = 0;
+        user.securityPinLockedUntil = null;
+        saveState();
+        return json(res, { ok: true });
+      }
+
       if (resource === "position-titles" && req.method === "GET") {
         return json(res, {
           titles: [...state.positionTitles]
@@ -789,6 +842,7 @@ const server = createServer(async (req, res) => {
         const middleName = String(body.middleName || "").trim();
         const lastName = String(body.lastName || "").trim();
         const title = String(body.title || "").trim();
+        const securityPin = String(body.securityPin || "");
         if (!firstName || !lastName || !title || !body.email || !body.password ||
             !["Contract of Service", "Permanent"].includes(body.employmentType)) {
           return fail(res, "Please provide your first name, last name, position, employment type, email, and password.");
@@ -798,6 +852,8 @@ const server = createServer(async (req, res) => {
         )) {
           return fail(res, "Select a position title from the available list.");
         }
+        if (!/^\d{6}$/.test(securityPin)) return fail(res, "Security PIN must be exactly 6 digits.");
+        if (body.privacyNoticeAccepted !== true) return fail(res, "Please acknowledge the privacy notice to register.");
         if (state.users.some(user => user.email.toLowerCase() === String(body.email).toLowerCase().trim())) {
           return fail(res, "An account with this email already exists.", 409);
         }
@@ -817,6 +873,10 @@ const server = createServer(async (req, res) => {
           salaryHistory: [],
           avatar: "",
           password: String(body.password),
+          securityPinHash: hashSecurityPin(securityPin),
+          privacyNoticeAcceptedAt: new Date().toISOString(),
+          securityPinFailedAttempts: 0,
+          securityPinLockedUntil: null,
           status: "Pending",
         };
         state.users.push(created);

@@ -36,6 +36,16 @@ Registration records a user's last, first, and optional middle name and position
 Deployed registration also collects requested role, department, and employment
 type. These are requests only: new accounts remain pending Contract of Service
 Employees without a department until an administrator reviews and assigns them.
+Registration also requires a six-digit web-app PIN and acknowledgment of the
+privacy notice. The PIN is stored as a server-side hash and required to unlock
+each saved web session; five incorrect attempts temporarily lock PIN
+verification. PIN verification requires a connection, so a locked session
+cannot be opened offline.
+The notice describes the deployed app's hosted database and private file
+storage; this configuration does not promise that data is physically stored
+inside the facility. The facility's Data Protection Officer should confirm
+approved hosting, retention, and privacy practices before real personal data is
+entered.
 Permanent accounts can update their position and salary from My Profile; salary
 changes are recorded in the profile's salary adjustment history.
 All accounts can open the salary portal inside the app from the navigation or
@@ -82,14 +92,15 @@ ignored by Git.
 
 ## Offline access
 
-While signed in, the app saves a device-local copy of the account's authorized
+While unlocked, the app saves a device-local copy of the account's authorized
 users, requests, notifications, and archives in IndexedDB. If the API becomes
-unavailable, a previously signed-in account can view this saved data in
-read-only mode; the app refreshes the copy when it reconnects. Attachments and
-profile photos/signatures and the external salary portal are not available
-offline. Logging out removes the saved data for that account from the device.
-Protect devices that contain cached employee information, and clear the
-browser or app data when retiring a device.
+unavailable during an unlocked session, a previously signed-in account can
+view this saved data in read-only mode; the app refreshes the copy when it
+reconnects. Opening a locked session and verifying its PIN requires a
+connection. Attachments and profile photos/signatures and the external salary
+portal are not available offline. Logging out removes the saved data for that
+account from the device. Protect devices that contain cached employee
+information, and clear the browser or app data when retiring a device.
 
 ## Deploy from GitHub to Vercel
 
