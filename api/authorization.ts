@@ -7,7 +7,8 @@ const isHumanResourceDepartmentHead = (user: UserDocument) =>
   (user.headOfDept || user.dept) === "Human Resource Department";
 
 export const canManageLeaveCredits = (user: UserDocument) =>
-  user.status === "Approved" && user.role === "Human Resource";
+  isApproved(user) &&
+  (user.role === "Human Resource" || isHumanResourceDepartmentHead(user));
 
 export const isHumanResourceReviewer = (user: UserDocument, users: UserDocument[]) => {
   const hasHumanResourceDepartmentHead = users.some(candidate =>
