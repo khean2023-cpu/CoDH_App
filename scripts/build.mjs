@@ -17,6 +17,19 @@ for (const file of ["leaveform.html", "palawan-seal.jpg"]) {
   copyFileSync(resolve(root, file), resolve(output, file));
 }
 
+const browserRuntimeFiles = [
+  ["@tailwindcss/browser/dist/index.global.js", "tailwind.js"],
+  ["react/umd/react.production.min.js", "react.js"],
+  ["react-dom/umd/react-dom.production.min.js", "react-dom.js"],
+  ["@babel/standalone/babel.min.js", "babel.js"],
+];
+
+for (const [source, fileName] of browserRuntimeFiles) {
+  const destination = resolve(output, "vendor", fileName);
+  mkdirSync(dirname(destination), { recursive: true });
+  copyFileSync(resolve(root, "node_modules", source), destination);
+}
+
 cpSync(resolve(root, "icons"), resolve(output, "icons"), { recursive: true });
 
 console.log("Built static app into dist/.");

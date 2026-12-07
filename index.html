@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CoDH App">
   <meta name="application-name" content="CoDH App">
-  <meta name="app-version" content="1.34">
+  <meta name="app-version" content="1.35">
   <script>
     (() => {
       document.documentElement.classList.add('app-launching');
@@ -1077,10 +1077,10 @@
   <script>
     document.getElementById('app-launch-screen').dataset.startedAt = String(performance.now());
   </script>
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
-  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="/vendor/tailwind.js"></script>
+  <script src="/vendor/react.js" crossorigin></script>
+  <script src="/vendor/react-dom.js" crossorigin></script>
+  <script src="/vendor/babel.js"></script>
 
 
   <script type="text/babel">
@@ -1152,6 +1152,7 @@
       : url;
     const OFFLINE_DB_NAME = 'codh-offline-cache';
     const OFFLINE_STORE_NAME = 'snapshots';
+    const OFFLINE_QUEUE_STORE_NAME = 'pending-requests';
     let apiUnavailable = !navigator.onLine;
     const setApiAvailability = available => {
       apiUnavailable = !available;
@@ -1163,9 +1164,16 @@
         reject(new Error('This browser does not support offline storage.'));
         return;
       }
-      const request = indexedDB.open(OFFLINE_DB_NAME, 1);
+      const request = indexedDB.open(OFFLINE_DB_NAME, 2);
       request.onupgradeneeded = () => {
-        request.result.createObjectStore(OFFLINE_STORE_NAME, { keyPath: 'userId' });
+        const db = request.result;
+        if (!db.objectStoreNames.contains(OFFLINE_STORE_NAME)) {
+          db.createObjectStore(OFFLINE_STORE_NAME, { keyPath: 'userId' });
+        }
+        if (!db.objectStoreNames.contains(OFFLINE_QUEUE_STORE_NAME)) {
+          const queue = db.createObjectStore(OFFLINE_QUEUE_STORE_NAME, { keyPath: 'id' });
+          queue.createIndex('userId', 'userId');
+        }
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error || new Error('Could not open offline storage.'));
@@ -1201,6 +1209,83 @@
         transaction.onerror = () => { db.close(); reject(transaction.error || new Error('Could not clear offline data.')); };
         transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Offline data removal was cancelled.')); };
       });
+    };
+
+    const readQueuedOfflineRequests = async userId => {
+      const db = await openOfflineDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(OFFLINE_QUEUE_STORE_NAME, 'readonly');
+        const request = transaction.objectStore(OFFLINE_QUEUE_STORE_NAME).index('userId').getAll(userId);
+        request.onsuccess = () => {
+          db.close();
+          resolve(request.result.sort((left, right) => left.createdAt - right.createdAt));
+        };
+        request.onerror = () => { db.close(); reject(request.error || new Error('Could not read pending offline requests.')); };
+      });
+    };
+
+    const saveQueuedOfflineRequest = async (userId, entry) => {
+      const db = await openOfflineDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction([OFFLINE_STORE_NAME, OFFLINE_QUEUE_STORE_NAME], 'readwrite');
+        transaction.objectStore(OFFLINE_QUEUE_STORE_NAME).put(entry);
+        const snapshots = transaction.objectStore(OFFLINE_STORE_NAME);
+        const request = snapshots.get(userId);
+        request.onsuccess = () => {
+          if (!request.result) return;
+          const snapshot = request.result;
+          const data = snapshot.data || {};
+          const requests = Array.isArray(data.requests) ? data.requests : [];
+          snapshots.put({
+            ...snapshot,
+            savedAt: Date.now(),
+            data: {
+              ...data,
+              requests: [
+                entry.request,
+                ...requests.filter(item => item.id !== entry.request.id)
+              ]
+            }
+          });
+        };
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onerror = () => { db.close(); reject(transaction.error || new Error('Could not save the pending offline request.')); };
+        transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Offline request save was cancelled.')); };
+      });
+    };
+
+    const updateQueuedOfflineRequest = async entry => {
+      const db = await openOfflineDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(OFFLINE_QUEUE_STORE_NAME, 'readwrite');
+        transaction.objectStore(OFFLINE_QUEUE_STORE_NAME).put(entry);
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onerror = () => { db.close(); reject(transaction.error || new Error('Could not update pending offline request.')); };
+        transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Offline request update was cancelled.')); };
+      });
+    };
+
+    const deleteQueuedOfflineRequest = async id => {
+      const db = await openOfflineDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(OFFLINE_QUEUE_STORE_NAME, 'readwrite');
+        transaction.objectStore(OFFLINE_QUEUE_STORE_NAME).delete(id);
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onerror = () => { db.close(); reject(transaction.error || new Error('Could not remove the synced offline request.')); };
+        transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Offline request removal was cancelled.')); };
+      });
+    };
+
+    const mergeQueuedOfflineRequests = (data, entries) => {
+      if (!entries.length) return data;
+      const requestIds = new Set((data.requests || []).map(request => request.id));
+      return {
+        ...data,
+        requests: [
+          ...entries.map(entry => entry.request).filter(request => !requestIds.has(request.id)),
+          ...(data.requests || [])
+        ]
+      };
     };
 
     const ensureApiWritable = () => {
@@ -1891,6 +1976,9 @@
       const [isApiUnavailable, setIsApiUnavailable] = useState(false);
       const [isUsingOfflineCache, setIsUsingOfflineCache] = useState(false);
       const offlineCacheGeneration = useRef(0);
+      const offlineQueueSyncInProgress = useRef(false);
+      const [offlineQueuedRequestCount, setOfflineQueuedRequestCount] = useState(0);
+      const [offlineQueueMessage, setOfflineQueueMessage] = useState('');
       const [currentUser, setCurrentUser] = useState(null);
       const [authMode, setAuthMode] = useState('signin');
       
@@ -2642,9 +2730,46 @@
       const loadOfflineData = async userId => {
         const snapshot = await readOfflineSnapshot(userId);
         if (!snapshot) return false;
-        applyData(snapshot.data);
+        const queuedRequests = await readQueuedOfflineRequests(userId);
+        const data = mergeQueuedOfflineRequests(snapshot.data, queuedRequests);
+        applyData(data);
+        setOfflineQueuedRequestCount(queuedRequests.length);
+        const failedRequest = queuedRequests.find(entry => entry.lastError);
+        setOfflineQueueMessage(failedRequest ? `A saved offline request could not be synced: ${failedRequest.lastError}` : '');
         setIsUsingOfflineCache(true);
         return true;
+      };
+
+      const syncQueuedOfflineRequests = async userId => {
+        if (offlineQueueSyncInProgress.current || !navigator.onLine || apiUnavailable) return;
+        offlineQueueSyncInProgress.current = true;
+        try {
+          const entries = await readQueuedOfflineRequests(userId);
+          setOfflineQueuedRequestCount(entries.length);
+          for (const entry of entries) {
+            if (entry.lastError) continue;
+            try {
+              const result = await api('requests', { method: 'POST', body: entry.body });
+              if (result.request?.id !== entry.request.id) {
+                throw new Error('The server returned a different request ID; this request remains queued.');
+              }
+              await deleteQueuedOfflineRequest(entry.id);
+              setOfflineQueueMessage('');
+            } catch (error) {
+              const message = error.message || 'Unable to sync this request.';
+              if (error.code === 'NETWORK_ERROR') {
+                setOfflineQueueMessage(`Waiting to sync ${entries.length} offline request${entries.length === 1 ? '' : 's'}: ${message}`);
+                break;
+              }
+              await updateQueuedOfflineRequest({ ...entry, lastError: message });
+              setOfflineQueueMessage(`A saved offline request could not be synced: ${message}`);
+            }
+          }
+        } finally {
+          offlineQueueSyncInProgress.current = false;
+          const remaining = await readQueuedOfflineRequests(userId);
+          setOfflineQueuedRequestCount(remaining.length);
+        }
       };
 
       // --- DATABASE SYNC (initial load + periodic refresh) ---
@@ -2652,14 +2777,24 @@
         const generation = offlineCacheGeneration.current;
         const userId = currentUser?.id;
         try {
+          if (userId) await syncQueuedOfflineRequests(userId);
           const data = await api('data');
           if (generation !== offlineCacheGeneration.current) return;
-          applyData(data);
+          const queuedRequests = userId ? await readQueuedOfflineRequests(userId) : [];
+          const dataWithQueuedRequests = mergeQueuedOfflineRequests(data, queuedRequests);
+          applyData(dataWithQueuedRequests);
+          setOfflineQueuedRequestCount(queuedRequests.length);
+          const failedRequest = queuedRequests.find(entry => entry.lastError);
+          if (failedRequest) {
+            setOfflineQueueMessage(`A saved offline request could not be synced: ${failedRequest.lastError}`);
+          } else if (!queuedRequests.length) {
+            setOfflineQueueMessage('');
+          }
           setIsApiUnavailable(false);
           setIsUsingOfflineCache(false);
           if (userId) {
             try {
-              await saveOfflineSnapshot(userId, data);
+              await saveOfflineSnapshot(userId, dataWithQueuedRequests);
               if (generation !== offlineCacheGeneration.current) await deleteOfflineSnapshot(userId);
             } catch (err) {
               console.error('Failed to save offline data:', err);
@@ -2693,6 +2828,22 @@
             setCurrentUser(null);
             localStorage.removeItem(SESSION_KEY);
           }
+        }
+      };
+
+      const retryQueuedOfflineRequests = async () => {
+        if (!currentUser) return;
+        try {
+          const entries = await readQueuedOfflineRequests(currentUser.id);
+          await Promise.all(entries.map(entry =>
+            updateQueuedOfflineRequest({ ...entry, lastError: null })
+          ));
+          setOfflineQueueMessage('');
+          await syncQueuedOfflineRequests(currentUser.id);
+          await loadData();
+        } catch (error) {
+          console.error('Failed to retry queued offline requests:', error);
+          setOfflineQueueMessage(error.message || 'Unable to retry saved offline requests.');
         }
       };
 
@@ -2829,6 +2980,14 @@
       const handleLogout = async () => {
         let logoutError = null;
         const userId = currentUser?.id;
+        let pendingRequestCount = 0;
+        if (userId) {
+          try {
+            pendingRequestCount = (await readQueuedOfflineRequests(userId)).length;
+          } catch (err) {
+            console.error('Failed to check pending offline requests before logout:', err);
+          }
+        }
         offlineCacheGeneration.current += 1;
         try {
           await api('logout', { method: 'POST' });
@@ -2849,7 +3008,12 @@
         setShowNotifPanel(false);
         setActiveTab('dashboard');
         localStorage.removeItem(SESSION_KEY);
-        if (logoutError) triggerToast(logoutError.message, 'error');
+        if (logoutError || pendingRequestCount) {
+          const pendingMessage = pendingRequestCount
+            ? ` ${pendingRequestCount} pending request${pendingRequestCount === 1 ? '' : 's'} remain saved on this device and will sync after you sign in again.`
+            : '';
+          triggerToast(`${logoutError?.message || 'Signed out.'}${pendingMessage}`, 'error');
+        }
       };
 
       const triggerToast = (msg, type = 'success') => {
@@ -3911,6 +4075,16 @@
       const handleFormSubmit = async (e) => {
         e.preventDefault();
         const timeNow = new Date().toLocaleString();
+        const isOffline = !navigator.onLine || isApiUnavailable || isUsingOfflineCache;
+        if (editingRequest && isOffline) {
+          return triggerToast('Request edits must be submitted while online. Your pending request has not been changed.', 'error');
+        }
+        if (isOffline && formData.attachment) {
+          return triggerToast('Attachments require an internet connection. Remove the attachment to save this request offline.', 'error');
+        }
+        if (isOffline && !currentUser?.dept) {
+          return triggerToast('Your account must be assigned to a department before saving a request offline.', 'error');
+        }
         if (!formType) return triggerToast('Select an application type before continuing.', 'error');
         if (formType === 'Leave' && formData.endDate < formData.startDate) {
           return triggerToast('The end date must be on or after the start date.', 'error');
@@ -4069,6 +4243,36 @@
           finalApproval: 'Pending',
           logs: [{ date: timeNow, action: `Submitted by ${currentUser.name}`, user: currentUser.name }]
         };
+
+        if (isOffline) {
+          if (formData.attachment) {
+            return triggerToast('Attachments require an internet connection. Remove the attachment to save this request offline.', 'error');
+          }
+          const id = `OFF-${crypto.randomUUID()}`;
+          const queuedRequest = {
+            ...newReq,
+            id,
+            createdAt: new Date().toISOString()
+          };
+          try {
+            await saveQueuedOfflineRequest(currentUser.id, {
+              id,
+              userId: currentUser.id,
+              body: { ...newReq, id },
+              request: queuedRequest,
+              createdAt: Date.now()
+            });
+          } catch (error) {
+            return triggerToast(`Could not save this request on the device: ${error.message}`, 'error');
+          }
+          setRequests(prev => [queuedRequest, ...prev.filter(request => request.id !== id)]);
+          setOfflineQueuedRequestCount(count => count + 1);
+          setOfflineQueueMessage('');
+          setFormData(createEmptyForm(currentUser));
+          setFormType('');
+          setActiveTab('dashboard');
+          return triggerToast(`Request ${id} is saved on this device and will sync after reconnection.`, 'success');
+        }
 
         let created;
         try {
@@ -5789,8 +5993,24 @@
             {activeTab !== 'dashboard' && (!isOnline || isApiUnavailable || isUsingOfflineCache) && (
               <div role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
                   {isUsingOfflineCache
-                    ? 'Offline mode — showing saved data from this device. Changes are disabled until the app reconnects.'
+                    ? 'Offline mode — showing saved data from this device. New requests can be queued; edits, approvals, and attachments require a connection.'
                     : 'Connection unavailable — no saved data is available on this device. Connect to the internet to continue.'}
+              </div>
+            )}
+            {offlineQueuedRequestCount > 0 && (
+              <div role="status" className="flex flex-col gap-2 rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-100 sm:flex-row sm:items-center sm:justify-between">
+                <p>
+                  {offlineQueueMessage || `${offlineQueuedRequestCount} new request${offlineQueuedRequestCount === 1 ? '' : 's'} saved on this device and waiting to sync.`}
+                  {offlineQueueMessage && ` ${offlineQueuedRequestCount} request${offlineQueuedRequestCount === 1 ? '' : 's'} remain queued on this device.`}
+                </p>
+                <button
+                  type="button"
+                  onClick={retryQueuedOfflineRequests}
+                  disabled={!isOnline || isApiUnavailable}
+                  className="shrink-0 rounded-lg border border-sky-300/30 px-3 py-1.5 font-semibold text-sky-100 hover:bg-sky-400/10 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Retry sync
+                </button>
               </div>
             )}
             {activeTab === 'suggestions' && (

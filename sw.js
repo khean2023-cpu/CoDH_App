@@ -1,16 +1,22 @@
 // CoDH App service worker: makes the app installable and keeps the app shell
 // available when the network is flaky. API calls are never cached.
-const CACHE = 'codh-shell-v4';
+const CACHE = 'codh-shell-v7';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
-  '/icons/apple-touch-icon.png'
+  '/icons/apple-touch-icon.png',
+  '/vendor/tailwind.js',
+  '/vendor/react.js',
+  '/vendor/react-dom.js',
+  '/vendor/babel.js'
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then((cache) =>
+    cache.addAll(SHELL).then(() => self.skipWaiting())
+  ));
 });
 
 self.addEventListener('activate', (event) => {

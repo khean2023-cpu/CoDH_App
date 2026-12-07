@@ -1393,6 +1393,73 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     // --- REQUESTS ---
     if (resource === "requests") {
       if (method === "POST" && !id) {
+        const clientRequestId = typeof body.id === "string" ? body.id : null;
+        if (clientRequestId && !/^OFF-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientRequestId)) {
+          return error("The offline request ID is invalid.");
+        }
+        const ensureOfflineRequestNotifications = async (request: RequestDocument) => {
+          if (!clientRequestId) return;
+          const approvedUsers = await users.find({ status: "Approved" }).toArray();
+          const recipients = request.status === "Pending Duty Swap Approval"
+            ? approvedUsers.filter(user => user.role === "Employee" && request.taggedUsers?.includes(user.id))
+            : request.status === "Pending Human Resource Verification"
+              ? approvedUsers.filter(user => isHumanResourceReviewer(user, approvedUsers))
+              : approvedUsers.filter(user =>
+                user.role === "Department Head" &&
+                (user.headOfDept || user.dept) === request.section,
+              );
+          const title = request.status === "Pending Duty Swap Approval"
+            ? "Duty swap approval required"
+            : request.status === "Pending Human Resource Verification"
+              ? "Verification required: Human Resource"
+              : "Approval required: Department Head";
+          const message = request.status === "Pending Duty Swap Approval"
+            ? `${request.applicantName} requested a duty swap with you for ${request.startDate}. Please accept or decline before department review.`
+            : request.status === "Pending Human Resource Verification"
+              ? `New request ${request.id} from a Department Head is awaiting Human Resource verification.`
+              : `New request ${request.id} is awaiting your review.`;
+          for (const recipient of recipients) {
+            const notificationId = `OFFNOTIF-${request.id}-${recipient.id}`;
+            if (await notifications.findOne({ id: notificationId })) continue;
+            await notifications.insertOne({
+              id: notificationId,
+              userId: recipient.id,
+              requestId: request.id,
+              title,
+              message,
+              date: request.dateFiled || "",
+              read: false,
+              createdAt: new Date(),
+            });
+          }
+        };
+        if (clientRequestId) {
+          const existing = await requests.findOne({ id: clientRequestId });
+          if (existing) {
+            if (existing.applicantId !== actor.id) return error("This request ID is already in use.", 409);
+            let existingArchive = await archives.findOne({ originalReqId: existing.id, recipientId: actor.id });
+            if (!existingArchive) {
+              existingArchive = {
+                id: `ARCH-${existing.id}`,
+                originalReqId: existing.id,
+                applicantId: actor.id,
+                recipientId: actor.id,
+                applicantName: existing.applicantName,
+                type: existing.type,
+                section: existing.section,
+                status: existing.status,
+                archivedDate: existing.dateFiled || "",
+                reason: existing.reason,
+                createdAt: new Date(),
+              };
+              await archives.insertOne(existingArchive);
+            }
+            await ensureOfflineRequestNotifications(existing);
+            const { createdAt: existingCreatedAt, ...existingRequestResponse } = existing;
+            const { createdAt: existingArchiveCreatedAt, ...existingArchiveResponse } = existingArchive;
+            return json({ request: existingRequestResponse, archiveCopy: existingArchiveResponse });
+          }
+        }
         const values = pickApplicantRequest(body);
         if (!values.type || !REQUEST_TYPES.has(values.type)) return error("Select a valid request type.");
         if (!actor.dept) return error("Your account must be assigned to a department before submitting requests.", 403);
@@ -1415,8 +1482,10 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         }
         const created: RequestDocument = {
           ...values,
-          id: await nextRequestId(),
-          dateFiled: new Date().toLocaleString(),
+          id: clientRequestId || await nextRequestId(),
+          dateFiled: clientRequestId && typeof body.dateFiled === "string"
+            ? body.dateFiled
+            : new Date().toLocaleString(),
           status: values.type === "Exchange of Duty"
             ? "Pending Duty Swap Approval"
             : actor.role === "Department Head"
@@ -1441,7 +1510,9 @@ export const handleApi = async (req: Request, apiPath?: string) => {
           createdAt: new Date(),
         };
         const archiveCopy: ArchiveDocument = {
-          id: `ARCH-${Date.now()}-${randomBytes(3).toString("hex")}`,
+          id: clientRequestId
+            ? `ARCH-${clientRequestId}`
+            : `ARCH-${Date.now()}-${randomBytes(3).toString("hex")}`,
           originalReqId: created.id,
           applicantId: actor.id,
           recipientId: actor.id,
@@ -1472,6 +1543,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
           }
           throw err;
         }
+        await ensureOfflineRequestNotifications(created);
         const { createdAt: requestCreatedAt, ...requestResponse } = created;
         const { createdAt: archiveCreatedAt, ...archiveResponse } = archiveCopy;
         return json({ request: requestResponse, archiveCopy: archiveResponse }, 201);

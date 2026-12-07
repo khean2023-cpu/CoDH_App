@@ -1,12 +1,35 @@
 import { createServer } from "node:http";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
-import { extname, resolve, sep } from "node:path";
+import { readFileSync, existsSync, mkdirSync } from "node:fs";
+import { dirname, extname, resolve, sep } from "node:path";
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { networkInterfaces } from "node:os";
+import { DatabaseSync } from "node:sqlite";
 import QRCode from "qrcode";
 
 const root = resolve(fileURLToPath(new URL(".", import.meta.url)));
 const dataFile = resolve(root, "local-demo-data.json");
+const defaultDatabaseFile = process.env.LOCALAPPDATA
+  ? resolve(process.env.LOCALAPPDATA, "CoDH", "codh.sqlite")
+  : resolve(root, "data", "codh.sqlite");
+const databaseFile = resolve(process.env.LOCAL_DEMO_DATABASE_PATH || defaultDatabaseFile);
+const databaseSchemaFile = resolve(root, "db", "sqlite-schema.sql");
+const browserRuntimeModules = new Map([
+  ["/vendor/tailwind.js", "@tailwindcss/browser/dist/index.global.js"],
+  ["/vendor/react.js", "react/umd/react.production.min.js"],
+  ["/vendor/react-dom.js", "react-dom/umd/react-dom.production.min.js"],
+  ["/vendor/babel.js", "@babel/standalone/babel.min.js"],
+]);
+const browserRuntimeDirectories = [
+  resolve(root, "node_modules"),
+  resolve(root, "..", "node_modules"),
+  ...(process.env.LOCALAPPDATA
+    ? [resolve(process.env.LOCALAPPDATA, "CoDH", "browser-runtime", "node_modules")]
+    : []),
+];
+mkdirSync(dirname(databaseFile), { recursive: true });
+const database = new DatabaseSync(databaseFile);
+database.exec(readFileSync(databaseSchemaFile, "utf8"));
 const maxUploadBytes = 4 * 1024 * 1024;
 const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const isJpeg = bytes => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
@@ -60,13 +83,24 @@ const initialState = () => ({
   profileMedia: {},
 });
 
-const state = existsSync(dataFile) ? JSON.parse(readFileSync(dataFile, "utf8")) : initialState();
+const storedState = database.prepare("SELECT state_json FROM local_demo_state WHERE id = 1").get();
+const state = storedState
+  ? JSON.parse(storedState.state_json)
+  : existsSync(dataFile)
+    ? JSON.parse(readFileSync(dataFile, "utf8"))
+    : initialState();
 const publicChatPresence = new Map();
 state.profileMedia ||= {};
 state.suggestions ||= [];
 state.publicChatMessages ||= [];
 state.spaceInvadersScores ||= [];
-const saveState = () => writeFileSync(dataFile, JSON.stringify(state, null, 2));
+const saveState = () => database.prepare(`
+  INSERT INTO local_demo_state (id, state_json, updated_at)
+  VALUES (1, ?, CURRENT_TIMESTAMP)
+  ON CONFLICT (id) DO UPDATE SET
+    state_json = excluded.state_json,
+    updated_at = CURRENT_TIMESTAMP
+`).run(JSON.stringify(state));
 let migratedState = false;
 state.positionTitles ||= [];
 for (const user of state.users) {
@@ -181,7 +215,7 @@ for (const request of state.requests) {
     migratedState = true;
   }
 }
-if (migratedState) saveState();
+if (migratedState || !storedState) saveState();
 const json = (res, body, status = 200) => {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(body));
@@ -996,6 +1030,82 @@ const server = createServer(async (req, res) => {
       if (resource === "requests" && req.method === "POST" && !id) {
         const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
         if (!body.type || !body.applicantId) return fail(res, "Missing request type or applicant.");
+        const clientRequestId = typeof body.id === "string" ? body.id : null;
+        if (clientRequestId && !/^OFF-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientRequestId)) {
+          return fail(res, "The offline request ID is invalid.");
+        }
+        const ensureOfflineRequestNotifications = request => {
+          if (!clientRequestId) return;
+          const approvedUsers = state.users.filter(user => user.status === "Approved");
+          const hasHumanResourceDepartmentHead = approvedUsers.some(user =>
+            user.role === "Department Head" &&
+            (user.headOfDept || user.dept) === "Human Resource Department",
+          );
+          const recipients = request.status === "Pending Duty Swap Approval"
+            ? approvedUsers.filter(user => user.role === "Employee" && request.taggedUsers?.includes(user.id))
+            : request.status === "Pending Human Resource Verification"
+              ? approvedUsers.filter(user =>
+                (user.role === "Department Head" &&
+                  (user.headOfDept || user.dept) === "Human Resource Department") ||
+                (!hasHumanResourceDepartmentHead && user.role === "Human Resource"),
+              )
+              : approvedUsers.filter(user =>
+                user.role === "Department Head" &&
+                (user.headOfDept || user.dept) === request.section,
+              );
+          const title = request.status === "Pending Duty Swap Approval"
+            ? "Duty swap approval required"
+            : request.status === "Pending Human Resource Verification"
+              ? "Verification required: Human Resource"
+              : "Approval required: Department Head";
+          const message = request.status === "Pending Duty Swap Approval"
+            ? `${request.applicantName} requested a duty swap with you for ${request.startDate}. Please accept or decline before department review.`
+            : request.status === "Pending Human Resource Verification"
+              ? `New request ${request.id} from a Department Head is awaiting Human Resource verification.`
+              : `New request ${request.id} is awaiting your review.`;
+          for (const recipient of recipients) {
+            const notificationId = `OFFNOTIF-${request.id}-${recipient.id}`;
+            if (state.notifications.some(notification => notification.id === notificationId)) continue;
+            state.notifications.unshift({
+              id: notificationId,
+              userId: recipient.id,
+              requestId: request.id,
+              title,
+              message,
+              date: request.dateFiled || "",
+              read: false,
+              createdAt: new Date().toISOString(),
+            });
+          }
+          saveState();
+        };
+        if (clientRequestId) {
+          const existing = state.requests.find(request => request.id === clientRequestId);
+          if (existing) {
+            if (existing.applicantId !== body.applicantId) return fail(res, "This request ID is already in use.", 409);
+            let existingArchive = state.archives.find(copy =>
+              copy.originalReqId === existing.id && copy.recipientId === existing.applicantId,
+            );
+            if (!existingArchive) {
+              existingArchive = {
+                id: `ARCH-${clientRequestId}`,
+                originalReqId: existing.id,
+                applicantId: existing.applicantId,
+                recipientId: existing.applicantId,
+                applicantName: existing.applicantName,
+                type: existing.type,
+                section: existing.section,
+                status: existing.status,
+                archivedDate: existing.dateFiled || "",
+                reason: existing.reason,
+              };
+              state.archives.unshift(existingArchive);
+            }
+            ensureOfflineRequestNotifications(existing);
+            saveState();
+            return json(res, { request: existing, archiveCopy: existingArchive });
+          }
+        }
         const applicant = state.users.find(user => user.id === body.applicantId);
         const departmentHeadApplicant = applicant?.role === "Department Head";
         const created = {
@@ -1007,10 +1117,10 @@ const server = createServer(async (req, res) => {
               : "Pending Dept Head Approval",
           deptHeadApproval: departmentHeadApplicant ? "Not required" : "Pending",
           hrApproval: "Pending",
-          id: `REQ-${new Date().getFullYear()}-${Date.now()}`,
+          id: clientRequestId || `REQ-${new Date().getFullYear()}-${Date.now()}`,
         };
         const archiveCopy = {
-          id: `ARCH-${Date.now()}-${randomBytes(3).toString("hex")}`,
+          id: clientRequestId ? `ARCH-${clientRequestId}` : `ARCH-${Date.now()}-${randomBytes(3).toString("hex")}`,
           originalReqId: created.id,
           applicantId: created.applicantId,
           recipientId: created.applicantId,
@@ -1023,6 +1133,7 @@ const server = createServer(async (req, res) => {
         };
         state.requests.unshift(created);
         state.archives.unshift(archiveCopy);
+        ensureOfflineRequestNotifications(created);
         saveState();
         return json(res, { request: created, archiveCopy }, 201);
       }
@@ -1117,8 +1228,16 @@ const server = createServer(async (req, res) => {
     }
 
     const requestedPath = decodeURIComponent(url.pathname === "/" ? "/index.html" : url.pathname);
-    const filePath = resolve(root, `.${requestedPath}`);
-    if (filePath !== root && !filePath.startsWith(root + sep)) return fail(res, "Not found.", 404);
+    const runtimeModule = browserRuntimeModules.get(requestedPath);
+    const filePath = runtimeModule
+      ? browserRuntimeDirectories
+        .map(directory => resolve(directory, runtimeModule))
+        .find(candidate => existsSync(candidate))
+      : resolve(root, `.${requestedPath}`);
+    if (!filePath) return fail(res, "Browser runtime dependencies are not installed. Run npm install.", 503);
+    if (!runtimeModule && filePath !== root && !filePath.startsWith(root + sep)) {
+      return fail(res, "Not found.", 404);
+    }
     const contentTypes = {
       ".html": "text/html; charset=utf-8",
       ".js": "text/javascript; charset=utf-8",
@@ -1139,8 +1258,19 @@ const server = createServer(async (req, res) => {
 });
 
 const port = Number(process.env.PORT || 4173);
-server.listen(port, "127.0.0.1", () => {
-  console.log(`CoDH local demo is running at http://127.0.0.1:${port}`);
+const host = process.env.LOCAL_DEMO_HOST ||
+  process.argv.find(argument => argument.startsWith("--host="))?.slice("--host=".length) ||
+  "127.0.0.1";
+server.listen(port, host, () => {
+  console.log(`CoDH local demo is running at http://${host}:${port}`);
+  if (host === "0.0.0.0") {
+    const addresses = Object.values(networkInterfaces())
+      .flat()
+      .filter(address => address && !address.internal && address.family === "IPv4");
+    for (const address of addresses) {
+      console.log(`LAN access: http://${address.address}:${port}`);
+    }
+  }
   console.log("Demo admin: admin@codh.local / 123456");
-  console.log("Data is local to this computer and saved in local-demo-data.json.");
+  console.log(`Data is local to this computer and saved in ${databaseFile}.`);
 });

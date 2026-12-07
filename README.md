@@ -2,11 +2,27 @@
 
 ## Run a local demo
 
-Start the local demo server:
+Install project dependencies, then start the local demo server:
 
 ```sh
+npm install
 npm run dev
 ```
+
+The local demo stores its data in SQLite (Node.js 22.5 or later). On Windows,
+the default database is `%LOCALAPPDATA%\CoDH\codh.sqlite`; on other platforms,
+it is `data/codh.sqlite` in the project. On first startup, existing
+`local-demo-data.json` data is imported automatically and future changes are
+saved in SQLite. Set `LOCAL_DEMO_DATABASE_PATH` to use a different file. To
+initialize the database without starting the server, run:
+
+```sh
+npm run db:setup:sqlite
+```
+
+This creates the SQLite schema, including the state table used by the local
+demo (or at an optional path passed to `node scripts/setup-sqlite.mjs`). The
+deployed API continues to use PostgreSQL.
 
 Open [http://127.0.0.1:4173](http://127.0.0.1:4173) and sign in with:
 
@@ -15,6 +31,17 @@ Open [http://127.0.0.1:4173](http://127.0.0.1:4173) and sign in with:
 
 - Email: 'kheanlisondrafinal@gmail.com'
 - Temporary password: DoPgZoq6OchsDKG3HUdzxFGi
+
+To make the local demo reachable from other devices on your trusted LAN, run
+`npm run dev:lan`. The server prints the LAN URLs to use; allow Node.js through
+Windows Defender Firewall on private networks if prompted. This exposes the
+local demo and its data to that network, so do not enable it on public Wi-Fi.
+On the other device, open the printed URL for the same network (not
+`localhost`) and keep the server running. Both devices must be on the same
+non-guest Wi-Fi/LAN; guest networks and router client isolation can block
+device-to-device connections.
+LAN access over plain HTTP may not support service-worker offline caching in
+every browser; use `localhost` or a trusted HTTPS setup for offline mode.
 
 The local demo also includes a Human Resource reviewer:
 
@@ -86,21 +113,28 @@ formatted for quarter-letter portrait (one quarter of an 8.5 × 11-inch bond
 sheet) with borderless request details and evenly aligned approval and
 signature sections. PDF output is constrained to one page.
 
-The local demo API runs only on this computer and saves its data in
-`local-demo-data.json`; uploads are stored in `local-demo-blobs/`. Both paths are
-ignored by Git.
+The local demo API runs only on this computer and saves its data in the SQLite
+database; uploads are stored in `local-demo-blobs/`. Both paths are ignored by
+Git. The legacy `local-demo-data.json` file is retained as a one-time import
+source and is not modified.
 
 ## Offline access
 
 While unlocked, the app saves a device-local copy of the account's authorized
 users, requests, notifications, and archives in IndexedDB. If the API becomes
 unavailable during an unlocked session, a previously signed-in account can
-view this saved data in read-only mode; the app refreshes the copy when it
-reconnects. Opening a locked session and verifying its PIN requires a
-connection. Attachments and profile photos/signatures and the external salary
-portal are not available offline. Logging out removes the saved data for that
-account from the device. Protect devices that contain cached employee
-information, and clear the browser or app data when retiring a device.
+view this saved data and submit new requests. New requests are saved in a
+per-account IndexedDB queue and synced to the server when connectivity returns;
+stable client-generated IDs prevent duplicate requests if the server accepts a
+write but its response is lost. A sync failure remains queued and is shown in
+the app for retry. Request edits, approvals, registrations, other account
+changes, and attachments still require a live connection. Opening a locked
+session and verifying its PIN also requires a connection.
+
+Logging out removes the cached snapshot but retains queued requests on that
+device until they sync; signing in again as the same account allows the app to
+retry them. Protect devices that contain cached employee information, and
+clear the browser or app data when retiring a device.
 
 ## Deploy from GitHub to Vercel
 
