@@ -3319,12 +3319,20 @@
 
         const handoffKey = `codh-cos-leave-${crypto.randomUUID()}`;
         const leaveDetails = request.leaveDetails || {};
+        const applicantNameParts = splitProfileName({ name: request.applicantName || '' });
+        const middleInitial = Array.from(applicantNameParts.middleName.trim())[0] || '';
+        const printedName = [
+          applicantNameParts.firstName,
+          middleInitial ? `${middleInitial.toLocaleUpperCase()}.` : '',
+          applicantNameParts.lastName
+        ].filter(Boolean).join(' ') || request.applicantName || '';
         const handoff = {
           createdAt: Date.now(),
           request: {
             type: request.type,
             formVariant: leaveDetails.formVariant,
             applicantName: request.applicantName || '',
+            printedName,
             position: leaveDetails.position || '',
             department: request.section || '',
             dateFiled: request.dateFiled || '',

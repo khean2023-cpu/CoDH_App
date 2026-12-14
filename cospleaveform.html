@@ -639,7 +639,7 @@
 
     <!-- Employee Signature -->
     <div class="employee-sig-footer">
-      <input type="text" placeholder="Printed Name & Signature" />
+      <input id="cos-printed-name" type="text" placeholder="Printed Name & Signature" />
       <p>Signature Over Printed Name of Employee</p>
     </div>
   </div>
@@ -704,6 +704,7 @@
         return match ? `${match[2]}/${match[3]}/${match[1]}` : datePart;
       };
       setValue('cos-applicant-name', request.applicantName);
+      setValue('cos-printed-name', request.printedName);
       setValue('cos-position', request.position);
       setValue('cos-department', request.department);
       setValue('cos-date-filed', formatDate(request.dateFiled));
