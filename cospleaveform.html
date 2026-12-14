@@ -51,6 +51,14 @@
       flex-shrink: 0;
     }
 
+    .header-logo {
+      display: block;
+      width: 64px;
+      height: 64px;
+      object-fit: contain;
+      flex-shrink: 0;
+    }
+
     .agency-info {
       text-align: center;
       line-height: 1.3;
@@ -207,6 +215,34 @@
 
     .purpose-lines input {
       margin-bottom: 6px;
+    }
+
+    .purpose-lines textarea {
+      display: block;
+      width: 100%;
+      height: 76px;
+      resize: none;
+      border: 0;
+      padding: 0 4px;
+      font: inherit;
+      line-height: 18px;
+      background: repeating-linear-gradient(
+        to bottom,
+        transparent 0,
+        transparent 17px,
+        #000 17px,
+        #000 18px
+      );
+    }
+
+    .form-error {
+      max-width: 8.5in;
+      margin: 20px auto;
+      padding: 16px;
+      border: 1px solid #b91c1c;
+      background: #fef2f2;
+      color: #7f1d1d;
+      font-weight: bold;
     }
 
     /* Right Column: Temporary Replacements */
@@ -373,17 +409,18 @@
 </head>
 <body>
 
+  <div id="form-error" class="form-error" role="alert" hidden></div>
   <div class="sheet">
     <!-- Header -->
     <div class="header-container">
-      <div class="logo-box">PROVINCIAL<br />LOGO</div>
+      <img class="header-logo" src="palawan-seal.jpg" alt="Provincial Government of Palawan seal" />
       <div class="agency-info">
         <p>Republic of the Philippines</p>
         <p>Provincial Government of Palawan</p>
         <h2>Coron District Hospital</h2>
         <p>National Highway, Bgy. V Coron, Palawan</p>
       </div>
-      <div class="logo-box">HOSPITAL<br />LOGO</div>
+      <img class="header-logo" src="codh-hospital-logo.png" alt="Coron District Hospital logo" />
     </div>
 
     <div class="form-title">LEAVE APPLICATION FORM - CONTRACTUAL</div>
@@ -392,19 +429,19 @@
     <div class="emp-info-grid">
       <div class="field-row">
         <label>Name:</label>
-        <input type="text" placeholder="Full Name" />
+        <input id="cos-applicant-name" type="text" placeholder="Full Name" />
       </div>
       <div class="field-row">
         <label>Designation:</label>
-        <input type="text" placeholder="Job Title / Position" />
+        <input id="cos-position" type="text" placeholder="Job Title / Position" />
       </div>
       <div class="field-row">
         <label>Department:</label>
-        <input type="text" placeholder="Unit / Department" />
+        <input id="cos-department" type="text" placeholder="Unit / Department" />
       </div>
       <div class="field-row">
         <label>Date:</label>
-        <input type="text" placeholder="MM/DD/YYYY" />
+        <input id="cos-date-filed" type="text" placeholder="MM/DD/YYYY" />
       </div>
     </div>
 
@@ -418,11 +455,11 @@
           <div class="dates-row">
             <span>Inclusive Date/s:</span>
             <div class="date-sub">
-              <input type="text" placeholder="MM/DD/YYYY" />
+              <input id="cos-start-date" type="text" placeholder="MM/DD/YYYY" />
               <div>From</div>
             </div>
             <div class="date-sub">
-              <input type="text" placeholder="MM/DD/YYYY" />
+              <input id="cos-end-date" type="text" placeholder="MM/DD/YYYY" />
               <div>To</div>
             </div>
           </div>
@@ -444,17 +481,14 @@
             <li>
               <input type="checkbox" id="others" />
               <label for="others" style="font-weight: bold;">Others, specify</label>
-              <input type="text" style="flex: 1;" />
+              <input id="cos-leave-type-other" type="text" style="flex: 1;" />
             </li>
           </ul>
 
           <div class="purpose-block">
             <label>Purpose of Leave:</label>
             <div class="purpose-lines">
-              <input type="text" />
-              <input type="text" />
-              <input type="text" />
-              <input type="text" />
+              <textarea id="cos-purpose" rows="4"></textarea>
             </div>
           </div>
         </div>
@@ -466,15 +500,15 @@
           <div class="reliever-group">
             <div class="reliever-row">
               <span>Name of Reliever:</span>
-              <input type="text" />
+              <input id="cos-reliever-name" type="text" />
             </div>
             <div class="reliever-row">
               <span>Official Designation:</span>
-              <input type="text" />
+              <input id="cos-reliever-designation" type="text" />
             </div>
             <div class="reliever-row">
               <span>Temporary Designation, if any:</span>
-              <input type="text" />
+              <input id="cos-reliever-temp-designation" type="text" />
             </div>
           </div>
 
@@ -610,5 +644,85 @@
     </div>
   </div>
 
+  <script>
+    (() => {
+      const errorBanner = document.getElementById('form-error');
+      const showError = message => {
+        document.querySelector('.sheet').hidden = true;
+        errorBanner.textContent = message;
+        errorBanner.hidden = false;
+      };
+      const handoffKey = new URLSearchParams(window.location.search).get('handoff');
+      if (!handoffKey || !/^codh-cos-leave-[0-9a-f-]{36}$/.test(handoffKey)) {
+        showError('This form was opened without valid request details. Return to the app and open the contractual leave form again.');
+        return;
+      }
+
+      let serializedHandoff;
+      try {
+        serializedHandoff = localStorage.getItem(handoffKey);
+        localStorage.removeItem(handoffKey);
+      } catch (error) {
+        showError(`The request details could not be read from browser storage: ${error.message}`);
+        return;
+      }
+      if (!serializedHandoff) {
+        showError('The request details are missing or have already been used. Return to the app and open the contractual leave form again.');
+        return;
+      }
+
+      let handoff;
+      try {
+        handoff = JSON.parse(serializedHandoff);
+      } catch {
+        showError('The request details are invalid. Return to the app and open the contractual leave form again.');
+        return;
+      }
+      const request = handoff?.request;
+      const age = Date.now() - handoff?.createdAt;
+      if (
+        !Number.isFinite(age) ||
+        age < 0 ||
+        age > 5 * 60 * 1000 ||
+        request?.type !== 'Leave' ||
+        request?.formVariant !== 'COS' ||
+        typeof request.applicantName !== 'string' ||
+        !request.applicantName.trim() ||
+        typeof request.leaveType !== 'string' ||
+        !request.leaveType.trim()
+      ) {
+        showError('The request details are invalid or expired. Return to the app and open the contractual leave form again.');
+        return;
+      }
+
+      const setValue = (id, value) => {
+        document.getElementById(id).value = typeof value === 'string' ? value : '';
+      };
+      const formatDate = value => {
+        const datePart = String(value || '').split(/[T,]/, 1)[0].trim();
+        const match = datePart.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        return match ? `${match[2]}/${match[3]}/${match[1]}` : datePart;
+      };
+      setValue('cos-applicant-name', request.applicantName);
+      setValue('cos-position', request.position);
+      setValue('cos-department', request.department);
+      setValue('cos-date-filed', formatDate(request.dateFiled));
+      setValue('cos-start-date', formatDate(request.startDate));
+      setValue('cos-end-date', formatDate(request.endDate));
+      setValue('cos-leave-type-other', request.leaveType === 'Others' ? request.leaveTypeOther : '');
+      setValue('cos-purpose', request.purpose);
+      setValue('cos-reliever-name', request.relieverName);
+      setValue('cos-reliever-designation', request.relieverDesignation);
+      setValue('cos-reliever-temp-designation', request.relieverTemporaryDesignation);
+      document.getElementById('vl').checked = request.leaveType === 'Vacation Leave w/o pay';
+      document.getElementById('sl').checked = request.leaveType === 'Sick Leave w/o pay';
+      document.getElementById('el').checked = request.leaveType === 'Emergency Leave w/o pay';
+      document.getElementById('others').checked = request.leaveType === 'Others';
+
+      window.addEventListener('load', () => {
+        if (errorBanner.hidden) requestAnimationFrame(() => window.print());
+      }, { once: true });
+    })();
+  </script>
 </body>
 </html>

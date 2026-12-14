@@ -13,7 +13,7 @@ for (const file of ["manifest.webmanifest", "sw.js"]) {
   copyFileSync(resolve(root, file), resolve(output, file));
 }
 
-for (const file of ["leaveform.html", "palawan-seal.jpg"]) {
+for (const file of ["leaveform.html", "cospleaveform.html", "palawan-seal.jpg", "codh-hospital-logo.png"]) {
   copyFileSync(resolve(root, file), resolve(output, file));
 }
 
