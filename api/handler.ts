@@ -24,7 +24,6 @@ import type {
   SessionDocument,
   SuggestionDocument,
   SuggestionStatus,
-  SpaceInvadersScoreDocument,
   UserDocument,
 } from "../db/schema.js";
 import { SYSTEM_ADMIN } from "../db/seed.js";
@@ -514,7 +513,6 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     const publicChatMessages = db.collection<PublicChatMessageDocument>("publicChatMessages");
     const publicChatPresence = db.collection<PublicChatPresenceDocument>("publicChatPresence");
     const suggestions = db.collection<SuggestionDocument>("suggestions");
-    const spaceInvadersScores = db.collection<SpaceInvadersScoreDocument>("spaceInvadersScores");
     const sessions = db.collection<SessionDocument>("sessions");
 
     const [, , action] = parts;
@@ -1177,48 +1175,6 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         archives: visibleArchives.map(({ createdAt, ...rest }) => rest),
         positionTitles: availablePositionTitles.map(({ id, title }) => ({ id, title })),
       });
-    }
-
-    // --- SPACE INVADERS LEADERBOARD ---
-    if (resource === "space-invaders") {
-      if (method === "GET") {
-        const [approvedUsers, scores] = await Promise.all([
-          users.find(
-            { status: "Approved" },
-            { projection: { _id: 0, id: 1, name: 1, avatar: 1 } },
-          ).toArray(),
-          spaceInvadersScores.find().toArray(),
-        ]);
-        const scoresByUser = new Map(scores.map(score => [score.userId, score]));
-        const leaderboard = approvedUsers
-          .map(user => ({
-            userId: user.id,
-            name: user.name,
-            avatar: user.avatar,
-            highScore: scoresByUser.get(user.id)?.highScore || 0,
-            updatedAt: scoresByUser.get(user.id)?.updatedAt || null,
-          }))
-          .sort((a, b) => b.highScore - a.highScore || a.name.localeCompare(b.name));
-        return json({ leaderboard });
-      }
-
-      if (method === "POST") {
-        const userId = actor.id;
-        const score = Number(body.score);
-        if (!Number.isSafeInteger(score) || score < 0 || score > 10000000) {
-          return error("A valid score is required.");
-        }
-        await spaceInvadersScores.updateOne(
-          { userId },
-          {
-            $max: { highScore: score },
-            $set: { updatedAt: new Date() },
-            $setOnInsert: { userId },
-          },
-          { upsert: true },
-        );
-        return json({ ok: true });
-      }
     }
 
     // --- USERS ---

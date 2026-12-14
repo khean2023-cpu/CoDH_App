@@ -9,7 +9,6 @@ import type {
   PositionTitleDocument,
   RequestDocument,
   SessionDocument,
-  SpaceInvadersScoreDocument,
   UserDocument,
 } from "./schema.js";
 
@@ -24,7 +23,6 @@ type CollectionName =
   | "publicChatMessages"
   | "publicChatPresence"
   | "suggestions"
-  | "spaceInvadersScores"
   | "sessions";
 
 type CollectionFilter<T> = Partial<Record<keyof T, unknown>> & Record<string, unknown>;
@@ -156,13 +154,6 @@ const definitions: Record<CollectionName, CollectionDefinition> = {
     jsonColumns: [],
     dateColumns: ["createdAt", "updatedAt"],
   },
-  spaceInvadersScores: {
-    table: "space_invaders_scores",
-    columns: ["userId", "highScore", "updatedAt"],
-    jsonColumns: [],
-    dateColumns: ["updatedAt"],
-    upsertColumn: "userId",
-  },
   sessions: {
     table: "sessions",
     columns: ["tokenHash", "userId", "pinVerified", "createdAt", "expiresAt"],
@@ -286,11 +277,6 @@ const schemaStatements = [
     title TEXT NOT NULL,
     title_normalized TEXT NOT NULL UNIQUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-  )`,
-  `CREATE TABLE IF NOT EXISTS space_invaders_scores (
-    user_id TEXT PRIMARY KEY,
-    high_score INTEGER NOT NULL DEFAULT 0,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
   `CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,

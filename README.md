@@ -96,18 +96,6 @@ Exchange-of-duty requests include the exchange date and an approved employee
 selected to cover the duty. The selected employee must accept the request before
 it proceeds to the Department Head and the remaining approval stages.
 
-My Profile includes Tetris, controlled with the arrow keys or on-screen buttons.
-Clear lines to score points; every 500 points advances a level and increases the
-falling speed from Easy through Medium to Hard. Use Up/X to rotate, Space to hard
-drop, and P to pause. Game sounds can be muted or enabled, including movement,
-piece-lock, line-clear, and Game Over sounds. When the game ends, a Game Over
-screen shows the final score and lets you play again without closing the app.
-Its live leaderboard shows approved accounts, refreshes every 15 seconds, and
-stores each account's best score in the deployed database or the local demo
-data file. On mobile,
-starting a game opens a screen-filling layout; use Full screen to open that
-layout on other devices. Exit pauses the game and Resume returns to the game.
-
 Request slips can be printed or saved as PDF from the print dialog. The slip is
 formatted for quarter-letter portrait (one quarter of an 8.5 × 11-inch bond
 sheet) with borderless request details and evenly aligned approval and

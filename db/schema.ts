@@ -164,12 +164,6 @@ export interface PositionTitleDocument {
   createdAt: Date;
 }
 
-export interface SpaceInvadersScoreDocument {
-  userId: string;
-  highScore: number;
-  updatedAt: Date;
-}
-
 export interface PublicChatMessageDocument {
   id: string;
   senderId: string;
