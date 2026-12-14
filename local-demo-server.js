@@ -1203,6 +1203,8 @@ const server = createServer(async (req, res) => {
       ".css": "text/css; charset=utf-8",
       ".webmanifest": "application/manifest+json",
       ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
       ".svg": "image/svg+xml",
       ".pdf": "application/pdf",
     };

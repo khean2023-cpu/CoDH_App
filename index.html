@@ -3314,6 +3314,52 @@
         window.open(formUrl, '_blank', 'noopener,noreferrer');
       };
 
+      const openCOSLeaveForm = request => {
+        if (request.type !== 'Leave' || request.leaveDetails?.formVariant !== 'COS') return;
+
+        const handoffKey = `codh-cos-leave-${crypto.randomUUID()}`;
+        const leaveDetails = request.leaveDetails || {};
+        const handoff = {
+          createdAt: Date.now(),
+          request: {
+            type: request.type,
+            formVariant: leaveDetails.formVariant,
+            applicantName: request.applicantName || '',
+            position: leaveDetails.position || '',
+            department: request.section || '',
+            dateFiled: request.dateFiled || '',
+            startDate: request.startDate || '',
+            endDate: request.endDate || '',
+            leaveType: leaveDetails.leaveType || request.subType || '',
+            leaveTypeOther: leaveDetails.leaveTypeOther || '',
+            purpose: leaveDetails.purpose || '',
+            relieverName: leaveDetails.relieverName || '',
+            relieverDesignation: leaveDetails.relieverDesignation || '',
+            relieverTemporaryDesignation: leaveDetails.relieverTemporaryDesignation || ''
+          }
+        };
+        let formWindow = null;
+        try {
+          localStorage.setItem(handoffKey, JSON.stringify(handoff));
+          formWindow = window.open('about:blank', '_blank');
+          if (!formWindow) {
+            localStorage.removeItem(handoffKey);
+            return triggerToast('The contractual leave form was blocked. Allow pop-ups for this site and try again.', 'error');
+          }
+          formWindow.opener = null;
+          formWindow.location.replace(`cospleaveform.html?handoff=${encodeURIComponent(handoffKey)}`);
+        } catch (error) {
+          let cleanupMessage = '';
+          try {
+            localStorage.removeItem(handoffKey);
+          } catch (cleanupError) {
+            cleanupMessage = ` Transfer cleanup also failed: ${cleanupError.message}`;
+          }
+          if (formWindow && !formWindow.closed) formWindow.close();
+          triggerToast(`Unable to open the contractual leave form: ${error.message}.${cleanupMessage}`, 'error');
+        }
+      };
+
       const handleFormSubmit = async (e) => {
         e.preventDefault();
         const timeNow = new Date().toLocaleString();
@@ -7704,7 +7750,13 @@
                   </button>
                   <button
                     type="button"
-                    onClick={() => window.print()}
+                    onClick={() => {
+                      if (printModalRequest.type === 'Leave' && printModalRequest.leaveDetails?.formVariant === 'COS') {
+                        openCOSLeaveForm(printModalRequest);
+                        return;
+                      }
+                      window.print();
+                    }}
                     className="px-4 py-2 bg-emerald-700 text-white font-bold text-xs rounded-xl"
                   >
                     Save as PDF
