@@ -5585,9 +5585,9 @@
 
             {activeTab === 'dashboard' && (
               <div className="dashboard-view flex flex-col gap-3 min-h-full">
-                <div className="relative shrink-0 overflow-hidden rounded-[1.75rem] border border-slate-800 bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950/70 p-4 shadow-xl sm:p-6">
+                <div className="relative shrink-0 overflow-hidden rounded-[1.75rem] border border-slate-800 bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950/70 p-4 shadow-xl sm:p-6 lg:p-3">
                   <div className="pointer-events-none absolute -right-10 -top-14 h-44 w-44 rounded-full bg-indigo-500/10 blur-3xl" />
-                  <div className="relative mx-auto max-w-3xl space-y-4">
+                  <div className="relative mx-auto max-w-3xl space-y-4 lg:mx-0 lg:max-w-none">
                     <div className="flex items-center gap-3">
                       <div className="relative h-16 w-16 shrink-0 rounded-full border-2 border-indigo-400/50 bg-slate-800 p-0.5 shadow-lg shadow-indigo-950/50 sm:h-20 sm:w-20">
                         <div className="h-full w-full overflow-hidden rounded-full bg-gradient-to-br from-indigo-500/40 to-slate-800">
@@ -5827,10 +5827,10 @@
                       ))}
                     </div>
                   ) : !currentUser.role.includes('Employee') && !canManageLeaveCredits ? (
-                    <section className="rounded-2xl border border-amber-500/20 bg-slate-950 p-4">
-                      <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300">Awaiting Your Review</p>
-                      <p className="mt-2 text-2xl font-black text-white">{requestsForApproval.length}</p>
-                      <p className="text-[10px] text-slate-500">requests in your queue</p>
+                    <section className="rounded-2xl border border-amber-500/20 bg-slate-950 p-4 lg:col-span-2 lg:flex lg:min-h-[6.25rem] lg:items-center lg:gap-4 lg:p-3 xl:col-span-4">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300 lg:shrink-0">Awaiting Your Review</p>
+                      <p className="mt-2 text-2xl font-black text-white lg:mt-0">{requestsForApproval.length}</p>
+                      <p className="text-[10px] text-slate-500 lg:flex-1">requests in your queue</p>
                     </section>
                   ) : null}
                 </div>
