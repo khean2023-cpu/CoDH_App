@@ -93,6 +93,11 @@ export interface RequestDocument {
   leaveDetails?: LeaveApplicationDetails | null;
   extraOffDate?: string | null;
   reason?: string | null;
+  itCategory?: string | null;
+  itSubject?: string | null;
+  itRemarks?: string | null;
+  ticketSubmittedAt?: string | null;
+  ticketCompletedAt?: string | null;
   attachmentName?: string | null;
   attachmentId?: string | null;
   status: string;

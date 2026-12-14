@@ -1,6 +1,14 @@
 import type { RequestDocument, UserDocument } from "../db/schema.js";
 
+export const IT_SERVICE_REQUEST_TYPE = "IT Service Request";
+export const IT_DEPARTMENT_NAME = "Information and Technology Department";
+
 const isApproved = (user: UserDocument) => user.status === "Approved";
+
+export const isInformationTechnologyDepartmentHead = (user: UserDocument) =>
+  isApproved(user) &&
+  user.role === "Department Head" &&
+  (user.headOfDept || user.dept) === IT_DEPARTMENT_NAME;
 
 const isHumanResourceDepartmentHead = (user: UserDocument) =>
   user.role === "Department Head" &&
@@ -47,6 +55,9 @@ export const canAccessRequest = (
 ) => {
   if (!isApproved(user)) return false;
   if (user.role === "Admin") return true;
+  if (request.type === IT_SERVICE_REQUEST_TYPE) {
+    return request.applicantId === user.id || isInformationTechnologyDepartmentHead(user);
+  }
   if (request.applicantId === user.id) return true;
   if (user.role === "Employee") {
     return request.type === "Exchange of Duty" &&
