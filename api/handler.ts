@@ -7,8 +7,10 @@ import {
   canAccessRequest,
   canManageLeaveCredits,
   createApprovalUpdate,
+  isInformationTechnologyDepartmentHead,
   isHumanResourceReviewer,
   isRequestLapsed,
+  IT_SERVICE_REQUEST_TYPE,
 } from "./authorization.js";
 import { LEAVE_CREDIT_KEYS } from "../db/schema.js";
 import type {
@@ -287,7 +289,8 @@ const nextRequestId = async () => {
 // Only allow known request columns to be written from client payloads.
 const REQUEST_FIELDS = [
   "type", "subType", "section", "applicantId", "applicantName", "dateFiled", "logDate", "timeIn", "timeOut",
-  "startDate", "endDate", "totalDays", "leaveDetails", "extraOffDate", "reason", "attachmentName", "attachmentId", "status", "deptHeadApproval",
+  "startDate", "endDate", "totalDays", "leaveDetails", "extraOffDate", "reason", "itCategory", "itSubject",
+  "itRemarks", "ticketSubmittedAt", "ticketCompletedAt", "attachmentName", "attachmentId", "status", "deptHeadApproval",
   "finalApproval", "hrApproval", "approvedBy", "approvalDate", "approvedAt", "taggedUsers", "logs",
 ] as const;
 
@@ -299,9 +302,19 @@ const pickRequest = (body: Record<string, unknown>) => {
 
 const APPLICANT_REQUEST_FIELDS = [
   "type", "subType", "logDate", "timeIn", "timeOut", "startDate", "endDate",
-  "totalDays", "leaveDetails", "extraOffDate", "reason", "attachmentName", "attachmentId", "taggedUsers",
+  "totalDays", "leaveDetails", "extraOffDate", "reason", "itCategory", "itSubject",
+  "attachmentName", "attachmentId", "taggedUsers",
 ] as const;
-const REQUEST_TYPES = new Set(["Missed Log", "Exchange of Duty", "Extra Off Request", "Leave"]);
+const IT_SERVICE_REQUEST_CATEGORIES = new Set([
+  "Hardware",
+  "Software",
+  "Network / Internet",
+  "Account / Access",
+  "Printer / Peripheral",
+  "Other",
+]);
+const IT_SERVICE_REQUEST_STATUSES = new Set(["Not Done", "In Progress", "Done"]);
+const REQUEST_TYPES = new Set(["Missed Log", "Exchange of Duty", "Extra Off Request", "Leave", IT_SERVICE_REQUEST_TYPE]);
 
 const pickApplicantRequest = (body: Record<string, unknown>) => {
   const out: Record<string, unknown> = {};
@@ -312,7 +325,9 @@ const pickApplicantRequest = (body: Record<string, unknown>) => {
 const getNotificationRecipients = (request: RequestDocument, users: UserDocument[]) => {
   const approvedUsers = users.filter(user => user.status === "Approved");
   let recipients: string[] = [];
-  if (request.status === "Pending Duty Swap Approval") {
+  if (request.type === IT_SERVICE_REQUEST_TYPE) {
+    recipients = approvedUsers.filter(isInformationTechnologyDepartmentHead).map(user => user.id);
+  } else if (request.status === "Pending Duty Swap Approval") {
     recipients = request.taggedUsers || [];
   } else if (request.status === "Pending Dept Head Approval") {
     recipients = approvedUsers
@@ -1356,7 +1371,9 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         const ensureOfflineRequestNotifications = async (request: RequestDocument) => {
           if (!clientRequestId) return;
           const approvedUsers = await users.find({ status: "Approved" }).toArray();
-          const recipients = request.status === "Pending Duty Swap Approval"
+          const recipients = request.type === IT_SERVICE_REQUEST_TYPE
+            ? approvedUsers.filter(isInformationTechnologyDepartmentHead)
+            : request.status === "Pending Duty Swap Approval"
             ? approvedUsers.filter(user => user.role === "Employee" && request.taggedUsers?.includes(user.id))
             : request.status === "Pending Human Resource Verification"
               ? approvedUsers.filter(user => isHumanResourceReviewer(user, approvedUsers))
@@ -1364,12 +1381,16 @@ export const handleApi = async (req: Request, apiPath?: string) => {
                 user.role === "Department Head" &&
                 (user.headOfDept || user.dept) === request.section,
               );
-          const title = request.status === "Pending Duty Swap Approval"
+          const title = request.type === IT_SERVICE_REQUEST_TYPE
+            ? "New IT service request"
+            : request.status === "Pending Duty Swap Approval"
             ? "Duty swap approval required"
             : request.status === "Pending Human Resource Verification"
               ? "Verification required: Human Resource"
               : "Approval required: Department Head";
-          const message = request.status === "Pending Duty Swap Approval"
+          const message = request.type === IT_SERVICE_REQUEST_TYPE
+            ? `${request.applicantName} submitted IT ticket ${request.id}: ${request.itSubject || "IT assistance requested"}.`
+            : request.status === "Pending Duty Swap Approval"
             ? `${request.applicantName} requested a duty swap with you for ${request.startDate}. Please accept or decline before department review.`
             : request.status === "Pending Human Resource Verification"
               ? `New request ${request.id} from a Department Head is awaiting Human Resource verification.`
@@ -1419,6 +1440,15 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         const values = pickApplicantRequest(body);
         if (!values.type || !REQUEST_TYPES.has(values.type)) return error("Select a valid request type.");
         if (!actor.dept) return error("Your account must be assigned to a department before submitting requests.", 403);
+        const isITServiceRequest = values.type === IT_SERVICE_REQUEST_TYPE;
+        const itCategory = String(values.itCategory || "").trim();
+        const itSubject = String(values.itSubject || "").trim();
+        const itDescription = String(values.reason || "").trim();
+        if (isITServiceRequest) {
+          if (!IT_SERVICE_REQUEST_CATEGORIES.has(itCategory)) return error("Choose a valid IT service category.");
+          if (!itSubject || itSubject.length > 160) return error("Enter an IT ticket subject of 160 characters or fewer.");
+          if (!itDescription || itDescription.length > 5000) return error("Describe the IT issue in 5,000 characters or fewer.");
+        }
         const taggedUsers = values.type === "Exchange of Duty" && Array.isArray(values.taggedUsers)
           ? [...new Set(values.taggedUsers.filter((userId): userId is string => typeof userId === "string"))]
           : [];
@@ -1436,24 +1466,41 @@ export const handleApi = async (req: Request, apiPath?: string) => {
           const attachment = await attachments.findOne({ id: values.attachmentId, uploadedBy: actor.id });
           if (!attachment) return error("The selected attachment is unavailable.", 403);
         }
+        const createdAt = new Date();
+        const clientSubmittedAt = clientRequestId && typeof body.ticketSubmittedAt === "string"
+          ? new Date(body.ticketSubmittedAt)
+          : null;
+        const ticketSubmittedAt = isITServiceRequest
+          ? clientSubmittedAt && Number.isFinite(clientSubmittedAt.getTime()) && clientSubmittedAt <= createdAt
+            ? clientSubmittedAt.toISOString()
+            : createdAt.toISOString()
+          : null;
         const created: RequestDocument = {
           ...values,
           id: clientRequestId || await nextRequestId(),
           dateFiled: clientRequestId && typeof body.dateFiled === "string"
             ? body.dateFiled
-            : new Date().toLocaleString(),
-          status: values.type === "Exchange of Duty"
-            ? "Pending Duty Swap Approval"
-            : actor.role === "Department Head"
-              ? "Pending Human Resource Verification"
-              : "Pending Dept Head Approval",
-          hrApproval: "Pending",
+            : createdAt.toLocaleString(),
+          status: isITServiceRequest
+            ? "Not Done"
+            : values.type === "Exchange of Duty"
+              ? "Pending Duty Swap Approval"
+              : actor.role === "Department Head"
+                ? "Pending Human Resource Verification"
+                : "Pending Dept Head Approval",
+          itCategory: isITServiceRequest ? itCategory : null,
+          itSubject: isITServiceRequest ? itSubject : null,
+          itRemarks: isITServiceRequest ? "" : null,
+          ticketSubmittedAt,
+          ticketCompletedAt: null,
+          reason: isITServiceRequest ? itDescription : values.reason,
+          hrApproval: isITServiceRequest ? "Not required" : "Pending",
           applicantId: actor.id,
           applicantName: actor.name,
           section: actor.dept,
           taggedUsers,
-          deptHeadApproval: actor.role === "Department Head" ? "Not required" : "Pending",
-          finalApproval: "Pending",
+          deptHeadApproval: isITServiceRequest || actor.role === "Department Head" ? "Not required" : "Pending",
+          finalApproval: isITServiceRequest ? "Not required" : "Pending",
           approvedBy: null,
           approvalDate: null,
           logs: [{
@@ -1463,7 +1510,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
             userId: actor.id,
           }],
           type: values.type,
-          createdAt: new Date(),
+          createdAt,
         };
         const archiveCopy: ArchiveDocument = {
           id: clientRequestId
@@ -1510,8 +1557,50 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         if (!request) return error("Request not found.", 404);
         let updates: Partial<RequestDocument>;
 
-        if (actor.role === "Admin") {
+        if (request.type === IT_SERVICE_REQUEST_TYPE) {
+          if (!isInformationTechnologyDepartmentHead(actor)) {
+            return error("Only the approved Information and Technology Department Head can update IT tickets.", 403);
+          }
+          const status = String(body.status || "");
+          if (!IT_SERVICE_REQUEST_STATUSES.has(status)) return error("Choose a valid IT ticket status.");
+          if (typeof body.itRemarks !== "string" || body.itRemarks.length > 5000) {
+            return error("IT remarks must be 5,000 characters or fewer.");
+          }
+          const updatedAt = new Date();
+          const ticketCompletedAt = status === "Done"
+            ? request.status === "Done" && request.ticketCompletedAt
+              ? request.ticketCompletedAt
+              : updatedAt.toISOString()
+            : null;
+          updates = {
+            status,
+            itRemarks: body.itRemarks.trim(),
+            ticketCompletedAt,
+            logs: [
+              ...(request.logs || []),
+              {
+                date: updatedAt.toLocaleString(),
+                approvedAt: updatedAt.toISOString(),
+                action: `IT ticket marked ${status} by ${actor.name}`,
+                user: actor.name,
+                userId: actor.id,
+              },
+            ],
+          };
+          await requests.updateOne({ id }, { $set: updates });
+          const relatedArchives = await archives.find({ originalReqId: id }).toArray();
+          await Promise.all(relatedArchives.map(archive =>
+            archives.updateOne({ id: archive.id }, { $set: { status } }),
+          ));
+          const updated = await requests.findOne({ id });
+          if (!updated) return error("IT ticket not found.", 404);
+          const { createdAt, ...rest } = updated;
+          return json(rest);
+        } else if (actor.role === "Admin") {
           updates = pickRequest(body);
+          if (request.type !== IT_SERVICE_REQUEST_TYPE && updates.type === IT_SERVICE_REQUEST_TYPE) {
+            return error("IT tickets must be submitted through the IT service request form.");
+          }
         } else if (request.applicantId === actor.id) {
           if (!["Pending Duty Swap Approval", "Pending Dept Head Approval"].includes(request.status)) {
             return error("This request can no longer be edited.", 403);
@@ -1519,6 +1608,9 @@ export const handleApi = async (req: Request, apiPath?: string) => {
           updates = pickApplicantRequest(body);
           if (!REQUEST_TYPES.has(String(updates.type))) {
             return error("Select a valid request type.");
+          }
+          if (updates.type === IT_SERVICE_REQUEST_TYPE) {
+            return error("IT tickets must be submitted as new service requests.");
           }
           if (updates.type === "Exchange of Duty") {
             const taggedUsers = Array.isArray(updates.taggedUsers)

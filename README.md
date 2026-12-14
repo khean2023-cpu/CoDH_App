@@ -101,6 +101,11 @@ Exchange-of-duty requests include the exchange date and an approved employee
 selected to cover the duty. The selected employee must accept the request before
 it proceeds to the Department Head and the remaining approval stages.
 
+Employees can also submit IT service request tickets with a category, subject,
+and issue details. Only an approved Department Head assigned to the Information
+and Technology Department can manage these tickets and export monthly reports
+with completion status, remarks, and time to resolution.
+
 Request slips can be printed or saved as PDF from the print dialog. The slip is
 formatted for quarter-letter portrait (one quarter of an 8.5 × 11-inch bond
 sheet) with borderless request details and evenly aligned approval and
@@ -171,10 +176,12 @@ roles are limited to their own data and the requests assigned to their approval
 workflow.
 
 The app version is displayed below the app name as a short `major.minor`
-number. The VS Code auto-sync task increments the minor number before each
-automatic commit and push to `main` (for example, `1.0`, `1.1`, `1.2`); Vercel
-deploys the pushed version. Changes pushed outside that auto-sync task do not
-increment the version automatically.
+number. The VS Code auto-sync task keeps edits that existed when it started
+local, then merges only later saves onto the latest `origin/main`. If a later
+edit conflicts with upstream, auto-sync stops without changing the workspace.
+For successful saves, it increments the minor number and pushes to `main` (for
+example, `1.0`, `1.1`, `1.2`). Vercel deploys the pushed version. Changes
+pushed outside that auto-sync task do not increment the version automatically.
 
 ## Download the Android app
 

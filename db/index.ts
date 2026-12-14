@@ -93,7 +93,8 @@ const definitions: Record<CollectionName, CollectionDefinition> = {
     columns: [
       "id", "type", "subType", "section", "applicantId", "applicantName", "dateFiled", "logDate",
       "timeIn", "timeOut", "startDate", "endDate", "totalDays", "leaveDetails", "extraOffDate",
-      "reason", "attachmentName", "attachmentId", "status", "deptHeadApproval", "hrApproval",
+      "reason", "itCategory", "itSubject", "itRemarks", "ticketSubmittedAt", "ticketCompletedAt",
+      "attachmentName", "attachmentId", "status", "deptHeadApproval", "hrApproval",
       "finalApproval", "approvedBy", "approvalDate", "taggedUsers", "logs", "createdAt",
     ],
     jsonColumns: ["leaveDetails", "taggedUsers", "logs"],
@@ -217,6 +218,11 @@ const schemaStatements = [
     leave_details JSONB,
     extra_off_date TEXT,
     reason TEXT,
+    it_category TEXT,
+    it_subject TEXT,
+    it_remarks TEXT,
+    ticket_submitted_at TEXT,
+    ticket_completed_at TEXT,
     attachment_name TEXT,
     attachment_id TEXT,
     status TEXT NOT NULL,
@@ -229,6 +235,11 @@ const schemaStatements = [
     logs JSONB NOT NULL DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  "ALTER TABLE requests ADD COLUMN IF NOT EXISTS it_category TEXT",
+  "ALTER TABLE requests ADD COLUMN IF NOT EXISTS it_subject TEXT",
+  "ALTER TABLE requests ADD COLUMN IF NOT EXISTS it_remarks TEXT",
+  "ALTER TABLE requests ADD COLUMN IF NOT EXISTS ticket_submitted_at TEXT",
+  "ALTER TABLE requests ADD COLUMN IF NOT EXISTS ticket_completed_at TEXT",
   `CREATE TABLE IF NOT EXISTS notifications (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,

@@ -92,6 +92,12 @@ const publicChatPresence = new Map();
 state.profileMedia ||= {};
 state.suggestions ||= [];
 state.publicChatMessages ||= [];
+const IT_SERVICE_REQUEST_TYPE = "IT Service Request";
+const IT_DEPARTMENT_NAME = "Information and Technology Department";
+const isInformationTechnologyDepartmentHead = user =>
+  user?.role === "Department Head" &&
+  user?.status === "Approved" &&
+  (user.headOfDept || user.dept) === IT_DEPARTMENT_NAME;
 const saveState = () => database.prepare(`
   INSERT INTO local_demo_state (id, state_json, updated_at)
   VALUES (1, ?, CURRENT_TIMESTAMP)
@@ -743,6 +749,8 @@ const server = createServer(async (req, res) => {
       }
 
       if (resource === "data" && req.method === "GET") {
+        const viewerId = url.searchParams.get("userId");
+        const viewer = state.users.find(user => user.id === viewerId && user.status === "Approved");
         const humanResourceDepartmentHeads = state.users.filter(user =>
           user.role === "Department Head" &&
           (user.headOfDept || user.dept) === "Human Resource Department" &&
@@ -810,7 +818,11 @@ const server = createServer(async (req, res) => {
         }
         return json(res, {
           users: state.users.map(publicUser),
-          requests: state.requests,
+          requests: state.requests.filter(request =>
+            request.type !== IT_SERVICE_REQUEST_TYPE ||
+            request.applicantId === viewer?.id ||
+            isInformationTechnologyDepartmentHead(viewer),
+          ),
           notifications: state.notifications,
           archives: state.archives,
           positionTitles: state.positionTitles.map(({ id, title }) => ({ id, title })),
@@ -1000,7 +1012,9 @@ const server = createServer(async (req, res) => {
             user.role === "Department Head" &&
             (user.headOfDept || user.dept) === "Human Resource Department",
           );
-          const recipients = request.status === "Pending Duty Swap Approval"
+          const recipients = request.type === IT_SERVICE_REQUEST_TYPE
+            ? approvedUsers.filter(isInformationTechnologyDepartmentHead)
+            : request.status === "Pending Duty Swap Approval"
             ? approvedUsers.filter(user => user.role === "Employee" && request.taggedUsers?.includes(user.id))
             : request.status === "Pending Human Resource Verification"
               ? approvedUsers.filter(user =>
@@ -1012,12 +1026,16 @@ const server = createServer(async (req, res) => {
                 user.role === "Department Head" &&
                 (user.headOfDept || user.dept) === request.section,
               );
-          const title = request.status === "Pending Duty Swap Approval"
+          const title = request.type === IT_SERVICE_REQUEST_TYPE
+            ? "New IT service request"
+            : request.status === "Pending Duty Swap Approval"
             ? "Duty swap approval required"
             : request.status === "Pending Human Resource Verification"
               ? "Verification required: Human Resource"
               : "Approval required: Department Head";
-          const message = request.status === "Pending Duty Swap Approval"
+          const message = request.type === IT_SERVICE_REQUEST_TYPE
+            ? `${request.applicantName} submitted IT ticket ${request.id}: ${request.itSubject || "IT assistance requested"}.`
+            : request.status === "Pending Duty Swap Approval"
             ? `${request.applicantName} requested a duty swap with you for ${request.startDate}. Please accept or decline before department review.`
             : request.status === "Pending Human Resource Verification"
               ? `New request ${request.id} from a Department Head is awaiting Human Resource verification.`
@@ -1066,16 +1084,51 @@ const server = createServer(async (req, res) => {
           }
         }
         const applicant = state.users.find(user => user.id === body.applicantId);
+        const isITServiceRequest = body.type === IT_SERVICE_REQUEST_TYPE;
+        const itCategory = typeof body.itCategory === "string" ? body.itCategory.trim() : "";
+        const itSubject = typeof body.itSubject === "string" ? body.itSubject.trim() : "";
+        const itDescription = typeof body.reason === "string" ? body.reason.trim() : "";
+        if (isITServiceRequest) {
+          if (!applicant || applicant.status !== "Approved") return fail(res, "Sign in with an approved account to submit an IT ticket.", 401);
+          if (![
+            "Hardware",
+            "Software",
+            "Network / Internet",
+            "Account / Access",
+            "Printer / Peripheral",
+            "Other",
+          ].includes(itCategory)) return fail(res, "Choose a valid IT service category.");
+          if (!itSubject || itSubject.length > 160) return fail(res, "Enter an IT ticket subject of 160 characters or fewer.");
+          if (!itDescription || itDescription.length > 5000) return fail(res, "Describe the IT issue in 5,000 characters or fewer.");
+        }
         const departmentHeadApplicant = applicant?.role === "Department Head";
+        const now = new Date();
+        const clientSubmittedAt = clientRequestId && typeof body.ticketSubmittedAt === "string"
+          ? new Date(body.ticketSubmittedAt)
+          : null;
+        const ticketSubmittedAt = isITServiceRequest
+          ? clientSubmittedAt && Number.isFinite(clientSubmittedAt.getTime()) && clientSubmittedAt <= now
+            ? clientSubmittedAt.toISOString()
+            : now.toISOString()
+          : null;
         const created = {
           ...body,
-          status: body.type === "Exchange of Duty"
-            ? "Pending Duty Swap Approval"
-            : departmentHeadApplicant
-              ? "Pending Human Resource Verification"
-              : "Pending Dept Head Approval",
-          deptHeadApproval: departmentHeadApplicant ? "Not required" : "Pending",
-          hrApproval: "Pending",
+          status: isITServiceRequest
+            ? "Not Done"
+            : body.type === "Exchange of Duty"
+              ? "Pending Duty Swap Approval"
+              : departmentHeadApplicant
+                ? "Pending Human Resource Verification"
+                : "Pending Dept Head Approval",
+          itCategory: isITServiceRequest ? itCategory : null,
+          itSubject: isITServiceRequest ? itSubject : null,
+          itRemarks: isITServiceRequest ? "" : null,
+          ticketSubmittedAt: isITServiceRequest ? ticketSubmittedAt : null,
+          ticketCompletedAt: null,
+          reason: isITServiceRequest ? itDescription : body.reason,
+          deptHeadApproval: isITServiceRequest || departmentHeadApplicant ? "Not required" : "Pending",
+          hrApproval: isITServiceRequest ? "Not required" : "Pending",
+          finalApproval: isITServiceRequest ? "Not required" : "Pending",
           id: clientRequestId || `REQ-${new Date().getFullYear()}-${Date.now()}`,
         };
         const archiveCopy = {
@@ -1102,6 +1155,44 @@ const server = createServer(async (req, res) => {
         const index = state.requests.findIndex(request => request.id === id);
         if (index < 0) return fail(res, "Request not found.", 404);
         const existing = state.requests[index];
+        if (existing.type === IT_SERVICE_REQUEST_TYPE) {
+          const actor = state.users.find(user =>
+            user.id === String(body.userId || "") &&
+            isInformationTechnologyDepartmentHead(user),
+          );
+          if (!actor) return fail(res, "Only the approved Information and Technology Department Head can update IT tickets.", 403);
+          const status = String(body.status || "");
+          if (!["Not Done", "In Progress", "Done"].includes(status)) return fail(res, "Choose a valid IT ticket status.");
+          if (typeof body.itRemarks !== "string" || body.itRemarks.length > 5000) {
+            return fail(res, "IT remarks must be 5,000 characters or fewer.");
+          }
+          const updatedAt = new Date();
+          state.requests[index] = {
+            ...existing,
+            status,
+            itRemarks: body.itRemarks.trim(),
+            ticketCompletedAt: status === "Done"
+              ? existing.status === "Done" && existing.ticketCompletedAt
+                ? existing.ticketCompletedAt
+                : updatedAt.toISOString()
+              : null,
+            logs: [
+              ...(existing.logs || []),
+              {
+                date: updatedAt.toLocaleString(),
+                approvedAt: updatedAt.toISOString(),
+                action: `IT ticket marked ${status} by ${actor.name}`,
+                user: actor.name,
+                userId: actor.id,
+              },
+            ],
+          };
+          for (const archive of state.archives.filter(item => item.originalReqId === id)) {
+            archive.status = status;
+          }
+          saveState();
+          return json(res, state.requests[index]);
+        }
         let filedMonth = null;
         const filed = String(existing.dateFiled || "");
         if (/^\d{4}-\d{2}-\d{2}/.test(filed)) filedMonth = filed.slice(0, 7);

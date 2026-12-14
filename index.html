@@ -1330,6 +1330,21 @@
 
     const isHumanResourceDepartmentHead = user =>
       user?.role === 'Department Head' && (user.headOfDept || user.dept) === 'Human Resource Department';
+    const IT_SERVICE_REQUEST_TYPE = 'IT Service Request';
+    const IT_DEPARTMENT_NAME = 'Information and Technology Department';
+    const IT_SERVICE_REQUEST_CATEGORIES = [
+      'Hardware',
+      'Software',
+      'Network / Internet',
+      'Account / Access',
+      'Printer / Peripheral',
+      'Other'
+    ];
+    const IT_SERVICE_REQUEST_STATUSES = ['Not Done', 'In Progress', 'Done'];
+    const isInformationTechnologyDepartmentHead = user =>
+      user?.role === 'Department Head' &&
+      user?.status === 'Approved' &&
+      (user.headOfDept || user.dept) === IT_DEPARTMENT_NAME;
     const isDepartmentHeadApplicant = (request, users) =>
       users.some(user => user.id === request.applicantId && user.role === 'Department Head');
 
@@ -1612,6 +1627,8 @@
       const [suggestionMonthFilter, setSuggestionMonthFilter] = useState('');
       const [suggestionStatusFilter, setSuggestionStatusFilter] = useState('');
       const [savingSuggestionId, setSavingSuggestionId] = useState(null);
+      const [itTicketMonthFilter, setItTicketMonthFilter] = useState('');
+      const [savingItTicketId, setSavingItTicketId] = useState(null);
       const [suggestionQr, setSuggestionQr] = useState(null);
       const [suggestionQrLoading, setSuggestionQrLoading] = useState(false);
       const [suggestionQrError, setSuggestionQrError] = useState('');
@@ -1726,6 +1743,8 @@
         totalDays: '',
         extraOffDate: '',
         reason: '',
+        itCategory: IT_SERVICE_REQUEST_CATEGORIES[0],
+        itSubject: '',
         attachment: null,
         leaveDetails: EMPTY_LEAVE_DETAILS
       };
@@ -1811,6 +1830,40 @@
         const month = parts.find(part => part.type === 'month')?.value;
         return year && month ? `${year}-${month}` : null;
       };
+      const getITTicketMonthKey = request => {
+        const date = new Date(request?.ticketSubmittedAt || request?.createdAt || request?.dateFiled);
+        if (Number.isNaN(date.getTime())) return null;
+        const parts = new Intl.DateTimeFormat('en-PH', {
+          timeZone: 'Asia/Manila',
+          year: 'numeric',
+          month: '2-digit'
+        }).formatToParts(date);
+        const year = parts.find(part => part.type === 'year')?.value;
+        const month = parts.find(part => part.type === 'month')?.value;
+        return year && month ? `${year}-${month}` : null;
+      };
+      const getITTicketDurationMinutes = request => {
+        const submittedAt = new Date(request?.ticketSubmittedAt || request?.createdAt || request?.dateFiled).getTime();
+        const endedAt = request?.status === 'Done'
+          ? new Date(request?.ticketCompletedAt).getTime()
+          : Date.now();
+        if (!Number.isFinite(submittedAt) || !Number.isFinite(endedAt)) return null;
+        return Math.max(0, Math.floor((endedAt - submittedAt) / 60000));
+      };
+      const formatITTicketMinutes = minutes => {
+        const days = Math.floor(minutes / 1440);
+        const hours = Math.floor((minutes % 1440) / 60);
+        const remainingMinutes = minutes % 60;
+        return days
+          ? `${days}d ${hours}h`
+          : hours
+            ? `${hours}h ${remainingMinutes}m`
+            : `${remainingMinutes}m`;
+      };
+      const formatITTicketDuration = request => {
+        const minutes = getITTicketDurationMinutes(request);
+        return minutes === null ? '—' : formatITTicketMinutes(minutes);
+      };
       const formatSuggestionMonth = monthValue =>
         new Intl.DateTimeFormat('en-PH', {
           timeZone: 'Asia/Manila',
@@ -1818,10 +1871,10 @@
           year: 'numeric'
         }).format(new Date(`${monthValue}-15T12:00:00+08:00`));
       const isRequestLapsed = request =>
-        Boolean(request?.lapsed) ||
+        request?.type !== IT_SERVICE_REQUEST_TYPE && (Boolean(request?.lapsed) ||
         (request?.status !== 'Approved' && request?.status !== 'Rejected' &&
           getRequestMonthKey(request) !== null &&
-          getRequestMonthKey(request) !== currentMonthBounds.monthValue);
+          getRequestMonthKey(request) !== currentMonthBounds.monthValue));
       const welcomeDisplayName = currentUser?.firstName || splitProfileName(currentUser).firstName || currentUser?.name || 'there';
       const weatherDescriptions = {
         0: 'Clear sky',
@@ -1888,6 +1941,7 @@
         currentUser.role === 'Human Resource' ||
         isHumanResourceDepartmentHead(currentUser)
       );
+      const canManageITServiceTickets = isInformationTechnologyDepartmentHead(currentUser);
       const canReviewSuggestions = currentUser?.status === 'Approved' &&
         ['Human Resource', 'Administrative Officer V', 'Chief of Hospital'].includes(currentUser.role);
       const canGenerateSuggestionQr = currentUser?.id === 'emp-admin' &&
@@ -1900,6 +1954,22 @@
         (!suggestionMonthFilter || getSuggestionMonthKey(suggestion) === suggestionMonthFilter) &&
         (!suggestionStatusFilter || suggestion.status === suggestionStatusFilter)
       );
+      const itServiceTickets = requests.filter(request => request.type === IT_SERVICE_REQUEST_TYPE);
+      const itTicketMonthOptions = [...new Set([
+        currentMonthBounds.monthValue,
+        ...itServiceTickets.map(getITTicketMonthKey).filter(Boolean)
+      ])].sort((a, b) => b.localeCompare(a));
+      const selectedItTicketMonth = itTicketMonthFilter || currentMonthBounds.monthValue;
+      const filteredItServiceTickets = itServiceTickets
+        .filter(request => itTicketMonthFilter === 'all' || getITTicketMonthKey(request) === selectedItTicketMonth)
+        .sort((a, b) => String(b.ticketSubmittedAt || '').localeCompare(String(a.ticketSubmittedAt || '')));
+      const completedItTicketDurations = filteredItServiceTickets
+        .filter(request => request.status === 'Done')
+        .map(getITTicketDurationMinutes)
+        .filter(Number.isFinite);
+      const averageItTicketResolutionMinutes = completedItTicketDurations.length
+        ? Math.round(completedItTicketDurations.reduce((total, duration) => total + duration, 0) / completedItTicketDurations.length)
+        : null;
       const profilePositionTitleOptions = [...new Set(
         [profileForm.title, ...positionTitles.map(item => item.title)]
           .filter(title => typeof title === 'string' && title.trim())
@@ -2263,7 +2333,10 @@
         const userId = currentUser?.id;
         try {
           if (userId) await syncQueuedOfflineRequests(userId);
-          const data = await api('data');
+          const dataPath = IS_LOCAL_DEMO && userId
+            ? `data?userId=${encodeURIComponent(userId)}`
+            : 'data';
+          const data = await api(dataPath);
           if (generation !== offlineCacheGeneration.current) return;
           const queuedRequests = userId ? await readQueuedOfflineRequests(userId) : [];
           const dataWithQueuedRequests = mergeQueuedOfflineRequests(data, queuedRequests);
@@ -2960,12 +3033,18 @@
       const notifyApprovers = async (request, role, title, message, date) => {
         const recipients = employees.filter(user =>
           user.status === 'Approved' &&
-          (role === 'Human Resource' ? isHumanResourceReviewer(user) : user.role === role) &&
+          (role === 'IT Department Head'
+            ? isInformationTechnologyDepartmentHead(user)
+            : role === 'Human Resource'
+              ? isHumanResourceReviewer(user)
+              : user.role === role) &&
           (role !== 'Department Head' || (user.headOfDept || user.dept) === request.section)
         );
         if (recipients.length === 0) {
           throw new Error(role === 'Human Resource'
             ? 'No approved Human Resource reviewer account is available.'
+            : role === 'IT Department Head'
+              ? 'No approved Information and Technology Department Head account is available.'
             : `No approved ${role} account is assigned to this request.`);
         }
         const created = await Promise.all(recipients.map(user =>
@@ -3382,6 +3461,17 @@
           return triggerToast('Your account must be assigned to a department before saving a request offline.', 'error');
         }
         if (!formType) return triggerToast('Select an application type before continuing.', 'error');
+        if (formType === IT_SERVICE_REQUEST_TYPE) {
+          if (!IT_SERVICE_REQUEST_CATEGORIES.includes(formData.itCategory)) {
+            return triggerToast('Choose a valid IT issue category.', 'error');
+          }
+          if (!formData.itSubject.trim() || formData.itSubject.trim().length > 160) {
+            return triggerToast('Enter an IT ticket subject of 160 characters or fewer.', 'error');
+          }
+          if (!formData.reason.trim() || formData.reason.trim().length > 5000) {
+            return triggerToast('Describe the IT issue in 5,000 characters or fewer.', 'error');
+          }
+        }
         if (formType === 'Leave' && formData.endDate < formData.startDate) {
           return triggerToast('The end date must be on or after the start date.', 'error');
         }
@@ -3514,14 +3604,21 @@
           type: formType,
           subType: formType === 'Leave' ? formData.leaveDetails.leaveType : formData.subType,
           section: currentUser.dept || '',
-          status: formType === 'Exchange of Duty'
-            ? 'Pending Duty Swap Approval'
-            : currentUser.role === 'Department Head'
-              ? 'Pending Human Resource Verification'
-              : 'Pending Dept Head Approval',
+          status: formType === IT_SERVICE_REQUEST_TYPE
+            ? 'Not Done'
+            : formType === 'Exchange of Duty'
+              ? 'Pending Duty Swap Approval'
+              : currentUser.role === 'Department Head'
+                ? 'Pending Human Resource Verification'
+                : 'Pending Dept Head Approval',
           applicantId: currentUser.id,
           applicantName: currentUser.name,
           dateFiled: timeNow,
+          itCategory: formType === IT_SERVICE_REQUEST_TYPE ? formData.itCategory : null,
+          itSubject: formType === IT_SERVICE_REQUEST_TYPE ? formData.itSubject.trim() : null,
+          itRemarks: formType === IT_SERVICE_REQUEST_TYPE ? '' : null,
+          ticketSubmittedAt: formType === IT_SERVICE_REQUEST_TYPE ? new Date().toISOString() : null,
+          ticketCompletedAt: null,
           logDate: formData.logDate,
           timeIn: formData.timeIn,
           timeOut: formData.timeOut,
@@ -3534,10 +3631,10 @@
           reason: formData.reason,
           attachmentName: uploaded ? uploaded.fileName : null,
           attachmentId: uploaded ? uploaded.id : null,
-          deptHeadApproval: currentUser.role === 'Department Head' ? 'Not required' : 'Pending',
-          hrApproval: 'Pending',
-          finalApproval: 'Pending',
-          logs: [{ date: timeNow, action: `Submitted by ${currentUser.name}`, user: currentUser.name }]
+          deptHeadApproval: formType === IT_SERVICE_REQUEST_TYPE || currentUser.role === 'Department Head' ? 'Not required' : 'Pending',
+          hrApproval: formType === IT_SERVICE_REQUEST_TYPE ? 'Not required' : 'Pending',
+          finalApproval: formType === IT_SERVICE_REQUEST_TYPE ? 'Not required' : 'Pending',
+          logs: [{ date: timeNow, action: `Submitted by ${currentUser.name}`, user: currentUser.name, userId: currentUser.id }]
         };
 
         if (isOffline) {
@@ -3587,7 +3684,16 @@
         setFormType('');
         let approverNotificationError = null;
         try {
-          if (formType === 'Exchange of Duty') {
+          if (formType === IT_SERVICE_REQUEST_TYPE) {
+            await notifyApprovers(
+              created,
+              'IT Department Head',
+              'New IT service request',
+              `${created.applicantName} submitted IT ticket ${created.id}: ${created.itSubject || 'IT assistance requested'}.`,
+              timeNow
+            );
+            triggerToast(`IT ticket ${created.id} submitted to the Information and Technology Department.`);
+          } else if (formType === 'Exchange of Duty') {
             await notifyDutySwapCoveringUser(created);
             triggerToast(`Request ${created.id} saved and sent to ${coveringUser.name} for duty-swap approval.`);
           } else if (created.status === 'Pending Human Resource Verification') {
@@ -3990,6 +4096,93 @@
         } finally {
           setSavingSuggestionId(null);
         }
+      };
+
+      const saveITServiceTicket = async request => {
+        if (!canManageITServiceTickets || savingItTicketId) return;
+        if (!IT_SERVICE_REQUEST_STATUSES.includes(request.status)) {
+          return triggerToast('Choose a valid IT ticket status.', 'error');
+        }
+        setSavingItTicketId(request.id);
+        try {
+          const updated = await api(`requests/${encodeURIComponent(request.id)}`, {
+            method: 'PUT',
+            body: {
+              ...(IS_LOCAL_DEMO ? { userId: currentUser.id } : {}),
+              status: request.status,
+              itRemarks: request.itRemarks || ''
+            }
+          });
+          setRequests(current => current.map(item => item.id === updated.id ? updated : item));
+          setUserArchiveCopies(current => current.map(copy =>
+            copy.originalReqId === updated.id ? { ...copy, status: updated.status } : copy
+          ));
+
+          if (updated.applicantId !== currentUser.id) {
+            try {
+              const notification = await api('notifications', {
+                method: 'POST',
+                body: {
+                  userId: updated.applicantId,
+                  requestId: updated.id,
+                  title: 'IT service request updated',
+                  message: `Your IT ticket ${updated.id} is now marked ${updated.status}.`,
+                  date: new Date().toLocaleString()
+                }
+              });
+              setNotifications(current => [notification, ...current]);
+            } catch (error) {
+              triggerToast(`Ticket ${updated.id} was updated, but the requester notification failed: ${error.message}`, 'error');
+              return;
+            }
+          }
+          triggerToast(`IT ticket ${updated.id} updated.`);
+        } catch (error) {
+          triggerToast(error.message || `Unable to update IT ticket ${request.id}.`, 'error');
+        } finally {
+          setSavingItTicketId(null);
+        }
+      };
+
+      const downloadITServiceReport = () => {
+        if (!canManageITServiceTickets) return;
+        const formatDate = value => {
+          const date = new Date(value);
+          return Number.isNaN(date.getTime())
+            ? ''
+            : new Intl.DateTimeFormat('en-PH', {
+              timeZone: 'Asia/Manila',
+              dateStyle: 'medium',
+              timeStyle: 'short'
+            }).format(date);
+        };
+        const rows = [
+          ['Ticket ID', 'Submitted', 'Requester', 'Department', 'Category', 'Subject', 'Issue details', 'Status', 'Done tag', 'IT remarks', 'Time interval'],
+          ...filteredItServiceTickets.map(request => [
+            request.id,
+            formatDate(request.ticketSubmittedAt || request.createdAt || request.dateFiled),
+            request.applicantName,
+            request.section,
+            request.itCategory,
+            request.itSubject,
+            request.reason,
+            request.status,
+            request.status === 'Done' ? 'Done' : 'Not Done',
+            request.itRemarks,
+            formatITTicketDuration(request)
+          ])
+        ];
+        const csv = rows.map(row => row.map(value =>
+          `"${String(value ?? '').replaceAll('"', '""')}"`
+        ).join(',')).join('\r\n');
+        const blobUrl = URL.createObjectURL(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = blobUrl;
+        link.download = `it-service-report-${itTicketMonthFilter === 'all' ? 'all-months' : selectedItTicketMonth}.csv`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
       };
 
       const handlePublicSuggestionReset = () => {
@@ -5043,6 +5236,23 @@
                 )}
               </button>
 
+              {canManageITServiceTickets && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigationClick('it-service-tickets')}
+                  aria-current={activeTab === 'it-service-tickets' ? 'page' : undefined}
+                  className={desktopSidebarNavButtonClass(activeTab === 'it-service-tickets')}
+                >
+                  <Icon name="file-text" className={desktopSidebarNavIconClass(activeTab === 'it-service-tickets')} />
+                  <span className="min-w-0 flex-1">IT Service Tickets</span>
+                  {itServiceTickets.some(ticket => ticket.status !== 'Done') && (
+                    <span className="rounded-full bg-cyan-500 px-2 py-0.5 text-[10px] font-bold text-slate-950">
+                      {itServiceTickets.filter(ticket => ticket.status !== 'Done').length}
+                    </span>
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={openSalaryPortal}
@@ -5479,6 +5689,150 @@
                 )}
               </section>
             )}
+            {activeTab === 'it-service-tickets' && canManageITServiceTickets && (
+              <section className="mx-auto w-full max-w-6xl space-y-4">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-white">IT Service Request Tickets</h2>
+                    <p className="mt-1 text-xs text-slate-400">
+                      Review monthly tickets, mark completion, and record remarks. Resolution time runs from submission to the first Done status; open tickets show elapsed time.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={loadData}
+                      disabled={!hasLiveConnection}
+                      className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={downloadITServiceReport}
+                      disabled={filteredItServiceTickets.length === 0}
+                      className="rounded-lg bg-cyan-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Download monthly CSV
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid gap-3 rounded-2xl border border-slate-800 bg-slate-950/60 p-4 sm:grid-cols-[minmax(0,1fr)_repeat(4,minmax(0,0.65fr))] sm:items-end">
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-semibold text-slate-400">Report month</span>
+                    <select
+                      aria-label="Filter IT tickets by month"
+                      value={itTicketMonthFilter || currentMonthBounds.monthValue}
+                      onChange={event => setItTicketMonthFilter(event.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                    >
+                      <option value={currentMonthBounds.monthValue}>Current month — {formatSuggestionMonth(currentMonthBounds.monthValue)}</option>
+                      {itTicketMonthOptions
+                        .filter(month => month !== currentMonthBounds.monthValue)
+                        .map(month => <option key={month} value={month}>{formatSuggestionMonth(month)}</option>)}
+                      <option value="all">All months</option>
+                    </select>
+                  </label>
+                  {[
+                    { label: 'Tickets', value: filteredItServiceTickets.length },
+                    { label: 'Done', value: filteredItServiceTickets.filter(ticket => ticket.status === 'Done').length },
+                    { label: 'Not done', value: filteredItServiceTickets.filter(ticket => ticket.status !== 'Done').length },
+                    { label: 'Avg. resolution', value: averageItTicketResolutionMinutes === null
+                      ? '—'
+                      : formatITTicketMinutes(averageItTicketResolutionMinutes) }
+                  ].map(metric => (
+                    <div key={metric.label} className="rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2">
+                      <p className="text-[9px] font-semibold uppercase tracking-wide text-slate-500">{metric.label}</p>
+                      <p className="mt-1 text-sm font-bold text-white">{metric.value}</p>
+                    </div>
+                  ))}
+                </div>
+
+                {itServiceTickets.length === 0 ? (
+                  <p className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">
+                    No IT service tickets have been submitted.
+                  </p>
+                ) : filteredItServiceTickets.length === 0 ? (
+                  <p className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">
+                    No IT tickets were filed in the selected month.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredItServiceTickets.map(ticket => (
+                      <article key={ticket.id} className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/70 p-4 sm:p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-[10px] font-bold uppercase tracking-wide text-cyan-300">
+                              {ticket.id} · {ticket.itCategory || 'IT service request'}
+                            </p>
+                            <h3 className="mt-1 break-words text-sm font-bold text-white">{ticket.itSubject || 'IT assistance requested'}</h3>
+                            <p className="mt-1 text-[11px] text-slate-400">
+                              {ticket.applicantName} · {ticket.section || 'Department not recorded'} · Submitted {ticket.ticketSubmittedAt
+                                ? new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(ticket.ticketSubmittedAt))
+                                : ticket.dateFiled || '—'}
+                            </p>
+                          </div>
+                          <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold ${
+                            ticket.status === 'Done'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : ticket.status === 'In Progress'
+                                ? 'bg-amber-500/15 text-amber-300'
+                                : 'bg-rose-500/15 text-rose-300'
+                          }`}>
+                            {ticket.status === 'Done' ? 'Done' : 'Not Done'}
+                          </span>
+                        </div>
+                        <p className="whitespace-pre-wrap break-words rounded-xl border border-slate-800 bg-slate-900/70 p-3 text-xs leading-5 text-slate-300">
+                          {ticket.reason}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-400">
+                          <span>Current status: <strong className="text-slate-200">{ticket.status}</strong></span>
+                          <span>{ticket.status === 'Done' ? 'Time to resolution' : 'Elapsed time'}: <strong className="text-cyan-200">{formatITTicketDuration(ticket)}</strong></span>
+                        </div>
+                        <div className="grid gap-3 border-t border-slate-800 pt-3 sm:grid-cols-[minmax(0,0.65fr)_minmax(0,1.35fr)_auto] sm:items-end">
+                          <label className="space-y-1">
+                            <span className="block text-[10px] font-semibold text-slate-400">Status</span>
+                            <select
+                              aria-label={`IT ticket ${ticket.id} status`}
+                              value={ticket.status}
+                              onChange={event => setRequests(current => current.map(item =>
+                                item.id === ticket.id ? { ...item, status: event.target.value } : item
+                              ))}
+                              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                            >
+                              {IT_SERVICE_REQUEST_STATUSES.map(status => <option key={status} value={status}>{status}</option>)}
+                            </select>
+                          </label>
+                          <label className="space-y-1">
+                            <span className="block text-[10px] font-semibold text-slate-400">Remarks</span>
+                            <textarea
+                              aria-label={`IT ticket ${ticket.id} remarks`}
+                              value={ticket.itRemarks || ''}
+                              maxLength={5000}
+                              rows={2}
+                              onChange={event => setRequests(current => current.map(item =>
+                                item.id === ticket.id ? { ...item, itRemarks: event.target.value } : item
+                              ))}
+                              placeholder="Add troubleshooting notes or resolution details"
+                              className="w-full resize-y rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => saveITServiceTicket(ticket)}
+                            disabled={!hasLiveConnection || savingItTicketId !== null}
+                            className="rounded-lg bg-cyan-600 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-cyan-500 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {savingItTicketId === ticket.id ? 'Saving…' : 'Save update'}
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
             {activeTab === 'profile' && (
               <div className="w-full max-w-4xl mx-auto space-y-5 sm:space-y-6">
                 {activeTab === 'profile' && (
@@ -5760,6 +6114,19 @@
                       <span className="min-w-0 flex-1">Suggestions</span>
                       <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
                     </button>
+                    {canManageITServiceTickets && (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigationClick('it-service-tickets')}
+                        className="group flex min-h-16 items-center justify-between gap-2 rounded-2xl border border-cyan-500/25 bg-cyan-950/40 px-3 text-left text-xs font-bold text-slate-200 shadow-sm transition hover:border-cyan-400/50 hover:bg-slate-900 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cyan-400/25 bg-cyan-500/10 text-cyan-300 shadow-inner">
+                          <Icon name="file-text" className="h-6 w-6 transition-transform group-hover:scale-110" />
+                        </span>
+                        <span className="min-w-0 flex-1">IT Service Tickets</span>
+                        <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
+                      </button>
+                    )}
                     {currentUser.role === 'Employee' && (
                       <button
                         type="button"
@@ -6298,7 +6665,8 @@
                         { value: 'Missed Log', label: 'Missed Log / Time Correction' },
                         { value: 'Exchange of Duty', label: 'Exchange of Duty / Duty Swap' },
                         { value: 'Extra Off Request', label: 'Extra Off Request' },
-                        { value: 'Leave', label: 'Leave Application' }
+                        { value: 'Leave', label: 'Leave Application' },
+                        ...(!editingRequest ? [{ value: IT_SERVICE_REQUEST_TYPE, label: 'IT Service Request Ticket' }] : [])
                       ]}
                       title="Select Application Type"
                       description="Choose the type of application to submit."
@@ -6309,6 +6677,36 @@
 
                   {formType ? (
                     <>
+                  {formType === IT_SERVICE_REQUEST_TYPE && (
+                    <div className="space-y-3 rounded-xl border border-cyan-500/25 bg-cyan-950/20 p-3 sm:p-4">
+                      <p className="text-[11px] leading-5 text-cyan-100/80">
+                        Submit technical issues to the Information and Technology Department. You can track its status in My Requests.
+                      </p>
+                      <div>
+                        <label className="text-slate-300 font-semibold block mb-1">Issue category</label>
+                        <SelectionPicker
+                          value={formData.itCategory}
+                          onChange={itCategory => setFormData(prev => ({ ...prev, itCategory }))}
+                          options={IT_SERVICE_REQUEST_CATEGORIES}
+                          title="Select IT issue category"
+                          description="Choose the category that best matches the problem."
+                          className="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="it-ticket-subject" className="text-slate-300 font-semibold block mb-1">Subject</label>
+                        <input
+                          id="it-ticket-subject"
+                          required
+                          maxLength={160}
+                          value={formData.itSubject}
+                          onChange={event => setFormData(prev => ({ ...prev, itSubject: event.target.value }))}
+                          placeholder="Briefly summarize the issue"
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white"
+                        />
+                      </div>
+                    </div>
+                  )}
                   {formType === 'Leave' && (
                     <div className="space-y-3 rounded-xl border border-slate-700 bg-slate-900/80 p-3 sm:p-4">
                       <div className="text-center">
@@ -6740,11 +7138,19 @@
 
                   <div>
                     <label className="text-slate-300 font-bold block mb-1">
-                      {formType === 'Leave' ? 'Additional remarks (optional)' : 'Reason / Justification'}
+                      {formType === IT_SERVICE_REQUEST_TYPE
+                        ? 'Issue details'
+                        : formType === 'Leave'
+                          ? 'Additional remarks (optional)'
+                          : 'Reason / Justification'}
                     </label>
                     <textarea 
-                      required={formType !== 'Leave'} rows="3" 
-                      placeholder={formType === 'Leave' ? 'Optional remarks' : 'Detailed justification...'}
+                      required={formType !== 'Leave'} rows="3" maxLength={formType === IT_SERVICE_REQUEST_TYPE ? 5000 : undefined}
+                      placeholder={formType === IT_SERVICE_REQUEST_TYPE
+                        ? 'Describe what happened, where it occurred, and any troubleshooting already tried.'
+                        : formType === 'Leave'
+                          ? 'Optional remarks'
+                          : 'Detailed justification...'}
                       value={formData.reason} 
                       onChange={e => setFormData({...formData, reason: e.target.value})}
                       className="w-full bg-slate-900 border border-slate-800 rounded-xl p-3 text-white"
@@ -6764,6 +7170,8 @@
                     <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 rounded-xl transition-all shadow-lg">
                       {editingRequest
                         ? 'Update Request'
+                        : formType === IT_SERVICE_REQUEST_TYPE
+                          ? 'Submit IT Service Ticket'
                         : formType === 'Exchange of Duty'
                           ? 'Send Duty Swap to Covering Employee'
                           : 'Submit Request to Department Head'}
@@ -7484,12 +7892,23 @@
                       {selectedRequestForModal.reason && <div>Additional remarks: {selectedRequestForModal.reason}</div>}
                     </div>
                   )}
+                  {selectedRequestForModal.type === IT_SERVICE_REQUEST_TYPE && (
+                    <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-slate-300 space-y-1">
+                      <div>Category: <strong>{selectedRequestForModal.itCategory || '—'}</strong></div>
+                      <div>Subject: <strong>{selectedRequestForModal.itSubject || '—'}</strong></div>
+                      <div className="whitespace-pre-wrap">Issue details: <strong>{selectedRequestForModal.reason || '—'}</strong></div>
+                      <div>Completion tag: <strong>{selectedRequestForModal.status === 'Done' ? 'Done' : 'Not Done'}</strong></div>
+                      <div>{selectedRequestForModal.status === 'Done' ? 'Time to resolution' : 'Elapsed time'}: <strong>{formatITTicketDuration(selectedRequestForModal)}</strong></div>
+                      {selectedRequestForModal.itRemarks && <div className="whitespace-pre-wrap">IT remarks: <strong>{selectedRequestForModal.itRemarks}</strong></div>}
+                    </div>
+                  )}
                   {selectedRequestForModal.extraOffDate && <div>Extra Off Date: <strong>{selectedRequestForModal.extraOffDate}</strong></div>}
-                  {selectedRequestForModal.type !== 'Leave' && (
+                  {selectedRequestForModal.type !== 'Leave' && selectedRequestForModal.type !== IT_SERVICE_REQUEST_TYPE && (
                     <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-slate-300">
                       Reason: {selectedRequestForModal.reason}
                     </div>
                   )}
+                  {selectedRequestForModal.type !== IT_SERVICE_REQUEST_TYPE && (
                   <div className="pt-2 border-t border-slate-800 space-y-1">
                     {selectedRequestForModal.type === 'Exchange of Duty' && (
                       <div>Covering Employee: <strong>{getReviewStatus(selectedRequestForModal, 'Covering Employee')}</strong></div>
@@ -7507,6 +7926,7 @@
                       </div>
                     ))}
                   </div>
+                  )}
                   {selectedRequestForModal.logDate && <div>Log Date: {selectedRequestForModal.logDate} ({selectedRequestForModal.timeIn} – {selectedRequestForModal.timeOut})</div>}
                   {selectedRequestForModal.extraOffDate && <div>Extra Off Date: {selectedRequestForModal.extraOffDate}</div>}
                   {selectedRequestForModal.attachmentId && (
