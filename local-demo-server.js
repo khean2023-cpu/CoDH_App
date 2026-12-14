@@ -77,7 +77,6 @@ const initialState = () => ({
   archives: [],
   suggestions: [],
   publicChatMessages: [],
-  spaceInvadersScores: [],
   positionTitles: [],
   attachments: {},
   profileMedia: {},
@@ -93,7 +92,6 @@ const publicChatPresence = new Map();
 state.profileMedia ||= {};
 state.suggestions ||= [];
 state.publicChatMessages ||= [];
-state.spaceInvadersScores ||= [];
 const saveState = () => database.prepare(`
   INSERT INTO local_demo_state (id, state_json, updated_at)
   VALUES (1, ?, CURRENT_TIMESTAMP)
@@ -829,45 +827,6 @@ const server = createServer(async (req, res) => {
         if (user.status === "Pending") return fail(res, "Account pending admin approval.", 403);
         if (user.status === "Deactivated") return fail(res, "Account deactivated by system admin.", 403);
         return json(res, publicUser(user));
-      }
-
-      if (resource === "space-invaders" && req.method === "GET") {
-        const leaderboard = state.users
-          .filter(user => user.status === "Approved")
-          .map(user => {
-            const score = state.spaceInvadersScores.find(item => item.userId === user.id);
-            return {
-              userId: user.id,
-              name: user.name,
-              avatar: user.avatar || "",
-              highScore: score?.highScore || 0,
-              updatedAt: score?.updatedAt || null,
-            };
-          })
-          .sort((a, b) => b.highScore - a.highScore || a.name.localeCompare(b.name));
-        return json(res, { leaderboard });
-      }
-
-      if (resource === "space-invaders" && req.method === "POST") {
-        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
-        const userId = String(body.userId || "");
-        const score = Number(body.score);
-        if (!userId || !Number.isSafeInteger(score) || score < 0 || score > 10000000) {
-          return fail(res, "A valid user and score are required.");
-        }
-        const user = state.users.find(item => item.id === userId && item.status === "Approved");
-        if (!user) return fail(res, "Approved account not found.", 404);
-        const existing = state.spaceInvadersScores.find(item => item.userId === userId);
-        if (existing) {
-          if (score > existing.highScore) {
-            existing.highScore = score;
-            existing.updatedAt = new Date().toISOString();
-          }
-        } else {
-          state.spaceInvadersScores.push({ userId, highScore: score, updatedAt: new Date().toISOString() });
-        }
-        saveState();
-        return json(res, { ok: true });
       }
 
       if (resource === "users" && req.method === "POST" && !id) {
