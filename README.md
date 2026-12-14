@@ -77,6 +77,8 @@ Permanent accounts can update their position and salary from My Profile; salary
 changes are recorded in the profile's salary adjustment history.
 All accounts can open the salary portal inside the app from the navigation or
 My Profile to check their salary and payroll details.
+Human Resource accounts can open the OIP Portal from the dashboard to access
+the Provincial Budget Office System.
 
 Only the System Admin account can generate a QR code and public link for
 anonymous hospital suggestions. The public form accepts service categories, a
