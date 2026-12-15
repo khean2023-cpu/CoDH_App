@@ -1,5 +1,6 @@
 import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 import type {
+  AnnouncementDocument,
   ArchiveDocument,
   AttachmentDocument,
   NotificationDocument,
@@ -22,6 +23,7 @@ type CollectionName =
   | "positionTitles"
   | "publicChatMessages"
   | "publicChatPresence"
+  | "announcements"
   | "suggestions"
   | "sessions";
 
@@ -145,6 +147,12 @@ const definitions: Record<CollectionName, CollectionDefinition> = {
     jsonColumns: [],
     dateColumns: ["lastSeenAt"],
     upsertColumn: "userId",
+  },
+  announcements: {
+    table: "announcements",
+    columns: ["id", "title", "message", "authorId", "authorName", "updatedBy", "expiresAt", "createdAt", "updatedAt"],
+    jsonColumns: [],
+    dateColumns: ["expiresAt", "createdAt", "updatedAt"],
   },
   suggestions: {
     table: "suggestions",
@@ -321,6 +329,18 @@ const schemaStatements = [
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
   )`,
+  `CREATE TABLE IF NOT EXISTS announcements (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    updated_by TEXT,
+    expires_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  )`,
+  "ALTER TABLE announcements ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
   "ALTER TABLE public_chat_messages ADD COLUMN IF NOT EXISTS sender_avatar TEXT",
   "CREATE INDEX IF NOT EXISTS requests_applicant_idx ON requests (applicant_id)",
   "CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications (user_id)",
@@ -330,6 +350,8 @@ const schemaStatements = [
   "CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions (expires_at)",
   "CREATE INDEX IF NOT EXISTS public_chat_messages_created_idx ON public_chat_messages (created_at DESC, id DESC)",
   "CREATE INDEX IF NOT EXISTS public_chat_presence_last_seen_idx ON public_chat_presence (last_seen_at DESC)",
+  "CREATE INDEX IF NOT EXISTS announcements_created_idx ON announcements (created_at DESC)",
+  "CREATE INDEX IF NOT EXISTS announcements_expiration_idx ON announcements (expires_at)",
   "CREATE INDEX IF NOT EXISTS suggestions_created_idx ON suggestions (created_at DESC)",
 ];
 
@@ -381,6 +403,8 @@ const buildWhere = (
     for (const [operator, operand] of Object.entries(value)) {
       if (operator === "$gt") {
         conditions.push(`${column} > ${addValue(values, operand, false)}`);
+      } else if (operator === "$lte") {
+        conditions.push(`${column} <= ${addValue(values, operand, false)}`);
       } else if (operator === "$ne") {
         conditions.push(operand === null ? `${column} IS NOT NULL` : `${column} <> ${addValue(values, operand, false)}`);
       } else if (operator === "$in") {

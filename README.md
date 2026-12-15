@@ -88,6 +88,13 @@ Chief of Hospital accounts can update review status and internal resolution
 notes. The suggestions view can be filtered by submission month and review
 status.
 
+Approved Admin and Human Resource accounts can publish, edit, and delete
+announcements. All signed-in users can read them from the dashboard preview or
+the Announcements page. Each new announcement requires an expiration date and
+time in Philippine time. Expired announcements are removed from the database
+and no longer appear in the app. A daily scheduled cleanup removes expired
+records even when no one is using the app.
+
 Leave applications use the CSC Form No. 6 for Permanent accounts. Contract of
 Service accounts use a separate leave form with unpaid leave types, purpose,
 inclusive dates, and optional temporary-reliever details. The account's

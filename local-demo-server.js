@@ -19,6 +19,7 @@ const browserRuntimeModules = new Map([
   ["/vendor/react.js", "react/umd/react.production.min.js"],
   ["/vendor/react-dom.js", "react-dom/umd/react-dom.production.min.js"],
   ["/vendor/babel.js", "@babel/standalone/babel.min.js"],
+  ["/vendor/jszip.js", "jszip/dist/jszip.min.js"],
 ]);
 const browserRuntimeDirectories = [
   resolve(root, "node_modules"),
@@ -75,6 +76,7 @@ const initialState = () => ({
   requests: [],
   notifications: [],
   archives: [],
+  announcements: [],
   suggestions: [],
   publicChatMessages: [],
   positionTitles: [],
@@ -90,6 +92,7 @@ const state = storedState
     : initialState();
 const publicChatPresence = new Map();
 state.profileMedia ||= {};
+state.announcements ||= [];
 state.suggestions ||= [];
 state.publicChatMessages ||= [];
 const IT_SERVICE_REQUEST_TYPE = "IT Service Request";
@@ -98,6 +101,11 @@ const isInformationTechnologyDepartmentHead = user =>
   user?.role === "Department Head" &&
   user?.status === "Approved" &&
   (user.headOfDept || user.dept) === IT_DEPARTMENT_NAME;
+const isAnnouncementManager = user =>
+  user?.status === "Approved" &&
+  (user.role === "Admin" ||
+    user.role === "Human Resource" ||
+    (user.role === "Department Head" && (user.headOfDept || user.dept) === "Human Resource Department"));
 const saveState = () => database.prepare(`
   INSERT INTO local_demo_state (id, state_json, updated_at)
   VALUES (1, ?, CURRENT_TIMESTAMP)
@@ -105,6 +113,18 @@ const saveState = () => database.prepare(`
     state_json = excluded.state_json,
     updated_at = CURRENT_TIMESTAMP
 `).run(JSON.stringify(state));
+const purgeExpiredAnnouncements = () => {
+  const remaining = state.announcements.filter(announcement => {
+    if (typeof announcement.expiresAt !== "string") return true;
+    const expiresAt = Date.parse(announcement.expiresAt);
+    return !Number.isFinite(expiresAt) || expiresAt > Date.now();
+  });
+  if (remaining.length === state.announcements.length) return 0;
+  const deletedCount = state.announcements.length - remaining.length;
+  state.announcements = remaining;
+  saveState();
+  return deletedCount;
+};
 let migratedState = false;
 state.positionTitles ||= [];
 for (const user of state.users) {
@@ -220,6 +240,9 @@ for (const request of state.requests) {
   }
 }
 if (migratedState || !storedState) saveState();
+purgeExpiredAnnouncements();
+const announcementExpirySweep = setInterval(purgeExpiredAnnouncements, 60_000);
+announcementExpirySweep.unref();
 const json = (res, body, status = 200) => {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   res.end(JSON.stringify(body));
@@ -264,6 +287,110 @@ const server = createServer(async (req, res) => {
     const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
     if (parts[0] === "api") {
       const [, resource, id, action] = parts;
+
+      if (resource === "announcements" && req.method === "GET" && !id) {
+        const userId = url.searchParams.get("userId");
+        const actor = state.users.find(user => user.id === userId && user.status === "Approved");
+        if (!actor) return fail(res, "Sign in with an approved account to view announcements.", 401);
+        purgeExpiredAnnouncements();
+        const announcements = state.announcements
+          .slice()
+          .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)))
+          .map(({ id: announcementId, title, message, authorName, expiresAt, createdAt, updatedAt }) => ({
+            id: announcementId,
+            title,
+            message,
+            authorName,
+            expiresAt: expiresAt || null,
+            createdAt,
+            updatedAt,
+          }));
+        return json(res, { announcements });
+      }
+
+      if (resource === "announcements" && req.method === "POST" && !id) {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const actor = state.users.find(user =>
+          user.id === String(body.userId || "") && isAnnouncementManager(user),
+        );
+        if (!actor) return fail(res, "Only approved Admin and Human Resource accounts can publish announcements.", 403);
+        const title = typeof body.title === "string" ? body.title.trim() : "";
+        const message = typeof body.message === "string" ? body.message.trim() : "";
+        if (!title || title.length > 120) return fail(res, "Enter an announcement title of 120 characters or fewer.");
+        if (!message || message.length > 5000) return fail(res, "Enter announcement text of 5,000 characters or fewer.");
+
+        const now = new Date().toISOString();
+        const expiresAt = typeof body.expiresAt === "string" ? new Date(body.expiresAt) : null;
+        if (!expiresAt || !Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
+          return fail(res, "Choose a future expiration date and time in Philippine time.");
+        }
+        const created = {
+          id: `ANN-${Date.now()}-${randomBytes(4).toString("hex")}`,
+          title,
+          message,
+          authorId: actor.id,
+          authorName: actor.name,
+          updatedBy: actor.name,
+          expiresAt: expiresAt.toISOString(),
+          createdAt: now,
+          updatedAt: now,
+        };
+        state.announcements.unshift(created);
+        saveState();
+        return json(res, {
+          announcement: {
+            id: created.id,
+            title: created.title,
+            message: created.message,
+            authorName: created.authorName,
+            expiresAt: created.expiresAt,
+            createdAt: created.createdAt,
+            updatedAt: created.updatedAt,
+          },
+        }, 201);
+      }
+
+      if (resource === "announcements" && id && ["PUT", "DELETE"].includes(req.method)) {
+        const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        const actor = state.users.find(user =>
+          user.id === String(body.userId || "") && isAnnouncementManager(user),
+        );
+        if (!actor) return fail(res, "Only approved Admin and Human Resource accounts can manage announcements.", 403);
+        const announcement = state.announcements.find(item => item.id === id);
+        if (!announcement) return fail(res, "Announcement not found.", 404);
+
+        if (req.method === "DELETE") {
+          state.announcements = state.announcements.filter(item => item.id !== id);
+          saveState();
+          return json(res, { ok: true });
+        }
+
+        const title = typeof body.title === "string" ? body.title.trim() : "";
+        const message = typeof body.message === "string" ? body.message.trim() : "";
+        if (!title || title.length > 120) return fail(res, "Enter an announcement title of 120 characters or fewer.");
+        if (!message || message.length > 5000) return fail(res, "Enter announcement text of 5,000 characters or fewer.");
+        const expiresAt = typeof body.expiresAt === "string" ? new Date(body.expiresAt) : null;
+        if (!expiresAt || !Number.isFinite(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
+          return fail(res, "Choose a future expiration date and time in Philippine time.");
+        }
+        announcement.title = title;
+        announcement.message = message;
+        announcement.updatedBy = actor.name;
+        announcement.expiresAt = expiresAt.toISOString();
+        announcement.updatedAt = new Date().toISOString();
+        saveState();
+        return json(res, {
+          announcement: {
+            id: announcement.id,
+            title: announcement.title,
+            message: announcement.message,
+            authorName: announcement.authorName,
+            expiresAt: announcement.expiresAt,
+            createdAt: announcement.createdAt,
+            updatedAt: announcement.updatedAt,
+          },
+        });
+      }
 
       if (resource === "suggestions" && req.method === "POST" && !id) {
         const body = JSON.parse((await readBody(req)).toString("utf8") || "{}");

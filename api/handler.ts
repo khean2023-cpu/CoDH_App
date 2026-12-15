@@ -5,6 +5,7 @@ import { deleteStoredBlob, getStoredBlob, setStoredBlob } from "../db/blob-stora
 import { getDatabase } from "../db/index.js";
 import {
   canAccessRequest,
+  canManageAnnouncements,
   canManageLeaveCredits,
   createApprovalUpdate,
   isInformationTechnologyDepartmentHead,
@@ -14,6 +15,7 @@ import {
 } from "./authorization.js";
 import { LEAVE_CREDIT_KEYS } from "../db/schema.js";
 import type {
+  AnnouncementDocument,
   ArchiveDocument,
   AttachmentDocument,
   LeaveCreditKey,
@@ -527,11 +529,17 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     const positionTitles = db.collection<PositionTitleDocument>("positionTitles");
     const publicChatMessages = db.collection<PublicChatMessageDocument>("publicChatMessages");
     const publicChatPresence = db.collection<PublicChatPresenceDocument>("publicChatPresence");
+    const announcements = db.collection<AnnouncementDocument>("announcements");
     const suggestions = db.collection<SuggestionDocument>("suggestions");
     const sessions = db.collection<SessionDocument>("sessions");
 
     const [, , action] = parts;
     const method = req.method;
+    if (resource === "cron" && id === "cleanup-announcements" && method === "GET") {
+      const result = await announcements.deleteMany({ expiresAt: { $lte: new Date() } });
+      return json({ deletedCount: result.deletedCount });
+    }
+
     const ensurePositionTitle = async (value: string) => {
       const title = value.trim();
       const titleNormalized = title.toLocaleLowerCase();
@@ -773,6 +781,106 @@ export const handleApi = async (req: Request, apiPath?: string) => {
 
     const actor = await getSessionUser(req, sessions, users);
     if (!actor) return error("Your session is invalid or has expired. Please sign in again.", 401);
+
+    if (resource === "announcements" && !id && method === "GET") {
+      if (actor.status !== "Approved") return error("An approved account is required to view announcements.", 403);
+      await announcements.deleteMany({ expiresAt: { $lte: new Date() } });
+      const records = await announcements.find().sort({ createdAt: -1 }).toArray();
+      return json({
+        announcements: records.map(({ id: announcementId, title, message, authorName, expiresAt, createdAt, updatedAt }) => ({
+          id: announcementId,
+          title,
+          message,
+          authorName,
+          expiresAt,
+          createdAt,
+          updatedAt,
+        })),
+      });
+    }
+
+    if (resource === "announcements" && !id && method === "POST") {
+      if (!canManageAnnouncements(actor)) {
+        return error("Only approved Admin and Human Resource accounts can publish announcements.", 403);
+      }
+      const body = await readJsonObject(req);
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      const message = typeof body.message === "string" ? body.message.trim() : "";
+      if (!title || title.length > 120) return error("Enter an announcement title of 120 characters or fewer.");
+      if (!message || message.length > 5000) return error("Enter announcement text of 5,000 characters or fewer.");
+
+      const now = new Date();
+      const expiresAt = typeof body.expiresAt === "string" ? new Date(body.expiresAt) : null;
+      if (!expiresAt || !Number.isFinite(expiresAt.getTime()) || expiresAt <= now) {
+        return error("Choose a future expiration date and time in Philippine time.");
+      }
+      const created: AnnouncementDocument = {
+        id: `ANN-${Date.now()}-${randomBytes(4).toString("hex")}`,
+        title,
+        message,
+        authorId: actor.id,
+        authorName: actor.name,
+        updatedBy: actor.name,
+        expiresAt,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await announcements.insertOne(created);
+      return json({
+        announcement: {
+          id: created.id,
+          title: created.title,
+          message: created.message,
+          authorName: created.authorName,
+          expiresAt: created.expiresAt,
+          createdAt: created.createdAt,
+          updatedAt: created.updatedAt,
+        },
+      }, 201);
+    }
+
+    if (resource === "announcements" && id && method === "PUT") {
+      if (!canManageAnnouncements(actor)) {
+        return error("Only approved Admin and Human Resource accounts can edit announcements.", 403);
+      }
+      const existing = await announcements.findOne({ id });
+      if (!existing) return error("Announcement not found.", 404);
+      const body = await readJsonObject(req);
+      const title = typeof body.title === "string" ? body.title.trim() : "";
+      const message = typeof body.message === "string" ? body.message.trim() : "";
+      if (!title || title.length > 120) return error("Enter an announcement title of 120 characters or fewer.");
+      if (!message || message.length > 5000) return error("Enter announcement text of 5,000 characters or fewer.");
+
+      const updatedAt = new Date();
+      const expiresAt = typeof body.expiresAt === "string" ? new Date(body.expiresAt) : null;
+      if (!expiresAt || !Number.isFinite(expiresAt.getTime()) || expiresAt <= updatedAt) {
+        return error("Choose a future expiration date and time in Philippine time.");
+      }
+      await announcements.updateOne(
+        { id },
+        { $set: { title, message, expiresAt, updatedBy: actor.name, updatedAt } },
+      );
+      return json({
+        announcement: {
+          id,
+          title,
+          message,
+          authorName: existing.authorName,
+          expiresAt,
+          createdAt: existing.createdAt,
+          updatedAt,
+        },
+      });
+    }
+
+    if (resource === "announcements" && id && method === "DELETE") {
+      if (!canManageAnnouncements(actor)) {
+        return error("Only approved Admin and Human Resource accounts can delete announcements.", 403);
+      }
+      const result = await announcements.deleteOne({ id });
+      if (!result.deletedCount) return error("Announcement not found.", 404);
+      return json({ ok: true });
+    }
 
     if (resource === "suggestions" && id === "qr" && method === "POST") {
       if (actor.id !== SYSTEM_ADMIN.id || actor.role !== "Admin" || actor.status !== "Approved") {

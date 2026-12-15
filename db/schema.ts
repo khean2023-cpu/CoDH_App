@@ -184,6 +184,18 @@ export interface PublicChatPresenceDocument {
   lastSeenAt: Date;
 }
 
+export interface AnnouncementDocument {
+  id: string;
+  title: string;
+  message: string;
+  authorId: string;
+  authorName: string;
+  updatedBy?: string | null;
+  expiresAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export type SuggestionStatus = "New" | "In Review" | "Addressed" | "Closed";
 
 export interface SuggestionDocument {

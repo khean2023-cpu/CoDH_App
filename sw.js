@@ -1,6 +1,6 @@
 // CoDH App service worker: makes the app installable and keeps the app shell
 // available when the network is flaky. API calls are never cached.
-const CACHE = 'codh-shell-v7';
+const CACHE = 'codh-shell-v11';
 const SHELL = [
   '/',
   '/manifest.webmanifest',
@@ -10,7 +10,9 @@ const SHELL = [
   '/vendor/tailwind.js',
   '/vendor/react.js',
   '/vendor/react-dom.js',
-  '/vendor/babel.js'
+  '/vendor/babel.js',
+  '/vendor/jszip.js',
+  '/assets/csc-leave-template.xlsx'
 ];
 
 self.addEventListener('install', (event) => {

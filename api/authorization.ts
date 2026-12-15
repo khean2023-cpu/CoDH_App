@@ -18,6 +18,9 @@ export const canManageLeaveCredits = (user: UserDocument) =>
   isApproved(user) &&
   (user.role === "Human Resource" || isHumanResourceDepartmentHead(user));
 
+export const canManageAnnouncements = (user: UserDocument) =>
+  isApproved(user) && (user.role === "Admin" || canManageLeaveCredits(user));
+
 export const isHumanResourceReviewer = (user: UserDocument, users: UserDocument[]) => {
   const hasHumanResourceDepartmentHead = users.some(candidate =>
     isApproved(candidate) && isHumanResourceDepartmentHead(candidate),

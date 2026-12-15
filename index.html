@@ -777,6 +777,7 @@
   <script src="/vendor/react.js" crossorigin></script>
   <script src="/vendor/react-dom.js" crossorigin></script>
   <script src="/vendor/babel.js"></script>
+  <script src="/vendor/jszip.js"></script>
 
 
   <script type="text/babel">
@@ -1427,6 +1428,40 @@
       if (startYear === endYear) {
         return `${startMonth} ${start.getDate()}-${endMonth} ${end.getDate()}, ${endYear}`;
       }
+      const parseManilaDateTimeInput = value => {
+        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+        const date = new Date(`${value}:00+08:00`);
+        return Number.isNaN(date.getTime()) ? null : date;
+      };
+      const formatManilaDateTimeInput = value => {
+        if (!value) return '';
+        const date = value instanceof Date ? value : new Date(value);
+        if (Number.isNaN(date.getTime())) return '';
+        const parts = Object.fromEntries(
+          new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Manila',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23'
+          }).formatToParts(date).map(part => [part.type, part.value])
+        );
+        return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+      };
+      const minimumManilaDateTimeInput = () =>
+        formatManilaDateTimeInput(new Date(Math.ceil(Date.now() / 60_000) * 60_000));
+      const formatManilaAnnouncementDateTime = value => {
+        if (!value) return 'Expiration not set';
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return 'Expiration unavailable';
+        return new Intl.DateTimeFormat('en-PH', {
+          timeZone: 'Asia/Manila',
+          dateStyle: 'medium',
+          timeStyle: 'short'
+        }).format(date);
+      };
       return `${formatMonthDate(startValue)}-${formatMonthDate(endValue)}`;
     };
     const splitProfileName = user => {
@@ -1543,6 +1578,10 @@
       const isAndroidInstalledApp =
         document.documentElement.classList.contains('installed-app') &&
         /Android/i.test(window.navigator.userAgent);
+      const isWindowsBrowser =
+        !document.documentElement.classList.contains('installed-app') &&
+        (window.navigator.userAgentData?.platform === 'Windows' ||
+          /Windows/i.test(window.navigator.userAgent));
       const salaryPortalUrl = 'https://tracking.pgpict.com/';
       const iipPortalUrl = 'https://iip.pgpict.com';
       const hrPortalUrl = 'https://oip.pgpict.com/auth/login';
@@ -1623,6 +1662,13 @@
       const [isPublicChatOpen, setIsPublicChatOpen] = useState(false);
       const [publicChatUnreadCount, setPublicChatUnreadCount] = useState(0);
       const [publicChatMessages, setPublicChatMessages] = useState([]);
+      const [announcements, setAnnouncements] = useState([]);
+      const [announcementsLoading, setAnnouncementsLoading] = useState(false);
+      const [announcementsError, setAnnouncementsError] = useState('');
+      const [announcementDraft, setAnnouncementDraft] = useState({ title: '', message: '', expiresAt: '' });
+      const [editingAnnouncementId, setEditingAnnouncementId] = useState(null);
+      const [savingAnnouncement, setSavingAnnouncement] = useState(false);
+      const [deletingAnnouncementId, setDeletingAnnouncementId] = useState(null);
       const [suggestions, setSuggestions] = useState([]);
       const [suggestionsLoading, setSuggestionsLoading] = useState(false);
       const [suggestionsError, setSuggestionsError] = useState('');
@@ -1941,10 +1987,17 @@
       }).format(welcomeClock);
       const hasLiveConnection = isOnline && !isApiUnavailable && !isUsingOfflineCache;
       const canViewPersonalLeaveCredits = currentUser?.employmentType === 'Permanent';
+      useEffect(() => {
+        if (activeTab === 'personal-leave-credits' && !canViewPersonalLeaveCredits) {
+          setActiveTab('dashboard');
+        }
+      }, [activeTab, canViewPersonalLeaveCredits]);
       const canManageLeaveCredits = currentUser?.status === 'Approved' && (
         currentUser.role === 'Human Resource' ||
         isHumanResourceDepartmentHead(currentUser)
       );
+      const canManageAnnouncements = currentUser?.status === 'Approved' &&
+        (currentUser.role === 'Admin' || canManageLeaveCredits);
       const canManageITServiceTickets = isInformationTechnologyDepartmentHead(currentUser);
       const canReviewSuggestions = currentUser?.status === 'Approved' &&
         ['Human Resource', 'Administrative Officer V', 'Chief of Hospital'].includes(currentUser.role);
@@ -2430,6 +2483,120 @@
         }
       };
 
+      const refreshAnnouncements = async () => {
+        if (!currentUser) return;
+        setAnnouncementsLoading(true);
+        try {
+          const path = IS_LOCAL_DEMO
+            ? `announcements?userId=${encodeURIComponent(currentUser.id)}`
+            : 'announcements';
+          const result = await api(path);
+          if (!Array.isArray(result.announcements) || !result.announcements.every(announcement =>
+            announcement &&
+            typeof announcement.id === 'string' &&
+            typeof announcement.title === 'string' &&
+            typeof announcement.message === 'string' &&
+            typeof announcement.authorName === 'string' &&
+            (announcement.expiresAt === null || typeof announcement.expiresAt === 'string')
+          )) {
+            throw new Error('The announcement list returned invalid data.');
+          }
+          setAnnouncements(result.announcements);
+          setAnnouncementsError('');
+        } catch (error) {
+          console.error('Failed to load announcements:', error);
+          setAnnouncementsError(error.message || 'Unable to load announcements.');
+        } finally {
+          setAnnouncementsLoading(false);
+        }
+      };
+
+      const handleSaveAnnouncement = async event => {
+        event.preventDefault();
+        if (!canManageAnnouncements || !currentUser || savingAnnouncement) return;
+        const expiration = parseManilaDateTimeInput(announcementDraft.expiresAt);
+        if (!expiration || expiration <= new Date()) {
+          setAnnouncementsError('Choose a future expiration date and time in Philippine time.');
+          return;
+        }
+        setAnnouncementsError('');
+        setSavingAnnouncement(true);
+        try {
+          const path = editingAnnouncementId
+            ? `announcements/${encodeURIComponent(editingAnnouncementId)}`
+            : 'announcements';
+          const result = await api(path, {
+            method: editingAnnouncementId ? 'PUT' : 'POST',
+            body: {
+              title: announcementDraft.title.trim(),
+              message: announcementDraft.message.trim(),
+              expiresAt: expiration.toISOString(),
+              ...(IS_LOCAL_DEMO ? { userId: currentUser.id } : {})
+            }
+          });
+          const announcement = result.announcement;
+          if (
+            !announcement ||
+            typeof announcement.id !== 'string' ||
+            typeof announcement.title !== 'string' ||
+            typeof announcement.message !== 'string' ||
+            typeof announcement.authorName !== 'string' ||
+            typeof announcement.expiresAt !== 'string'
+          ) {
+            throw new Error('The announcement service returned invalid data.');
+          }
+          setAnnouncements(current => editingAnnouncementId
+            ? current.map(item => item.id === announcement.id ? announcement : item)
+            : [announcement, ...current]
+          );
+          setAnnouncementDraft({ title: '', message: '', expiresAt: '' });
+          setEditingAnnouncementId(null);
+          triggerToast(editingAnnouncementId ? 'Announcement updated.' : 'Announcement published.');
+        } catch (error) {
+          console.error('Could not save announcement:', error);
+          setAnnouncementsError(error.message || 'Unable to save the announcement.');
+        } finally {
+          setSavingAnnouncement(false);
+        }
+      };
+
+      const editAnnouncement = announcement => {
+        setAnnouncementDraft({
+          title: announcement.title,
+          message: announcement.message,
+          expiresAt: formatManilaDateTimeInput(announcement.expiresAt)
+        });
+        setEditingAnnouncementId(announcement.id);
+        setAnnouncementsError('');
+      };
+
+      const cancelAnnouncementEdit = () => {
+        setAnnouncementDraft({ title: '', message: '', expiresAt: '' });
+        setEditingAnnouncementId(null);
+        setAnnouncementsError('');
+      };
+
+      const deleteAnnouncement = async announcement => {
+        if (!canManageAnnouncements || !currentUser || deletingAnnouncementId) return;
+        if (!window.confirm(`Delete "${announcement.title}"? This cannot be undone.`)) return;
+        setAnnouncementsError('');
+        setDeletingAnnouncementId(announcement.id);
+        try {
+          await api(`announcements/${encodeURIComponent(announcement.id)}`, {
+            method: 'DELETE',
+            body: IS_LOCAL_DEMO ? { userId: currentUser.id } : {}
+          });
+          setAnnouncements(current => current.filter(item => item.id !== announcement.id));
+          if (editingAnnouncementId === announcement.id) cancelAnnouncementEdit();
+          triggerToast('Announcement deleted.');
+        } catch (error) {
+          console.error('Could not delete announcement:', error);
+          setAnnouncementsError(error.message || 'Unable to delete the announcement.');
+        } finally {
+          setDeletingAnnouncementId(null);
+        }
+      };
+
       useEffect(() => {
         const handleOnline = () => {
           setApiAvailability(true);
@@ -2511,6 +2678,13 @@
       useEffect(() => {
         if (activeTab !== 'suggestions' || !isAuthenticated || !currentUser) return;
         refreshSuggestions();
+      }, [activeTab, isAuthenticated, currentUser?.id, isLocalDemo]);
+
+      useEffect(() => {
+        if (!['dashboard', 'announcements'].includes(activeTab) || !isAuthenticated || !currentUser) return undefined;
+        refreshAnnouncements();
+        const timer = setInterval(refreshAnnouncements, 60_000);
+        return () => clearInterval(timer);
       }, [activeTab, isAuthenticated, currentUser?.id, isLocalDemo]);
 
       // Keep the saved session available for offline access on this device.
@@ -3350,53 +3524,201 @@
         }));
       };
 
-      const openCSCLeaveForm = (request, formWindow = null) => {
+      const openCSCLeaveForm = request => {
+        downloadCSCLeaveWorkbook(request).catch(error =>
+          triggerToast(`Could not download CSC Excel form: ${error.message}`, 'error')
+        );
+      };
+
+      const downloadCSCLeaveWorkbook = async request => {
         if (
           request.type !== 'Leave' ||
           request.leaveDetails?.formVariant === 'COS'
         ) return;
 
-        const params = new URLSearchParams({
-          leaveType: request.leaveDetails?.leaveType === 'Others'
-            ? 'Others'
-            : request.leaveDetails?.leaveType || request.subType || '',
-          office: request.section || '',
-          lastName: currentUser.lastName || '',
-          firstName: currentUser.firstName || '',
-          middleName: currentUser.middleName || '',
-          dateFiled: request.dateFiled || '',
-          position: currentUser.title || request.leaveDetails?.position || '',
-          salary: request.leaveDetails?.salary || currentUser.salary || '',
-          workingDays: request.totalDays ? String(request.totalDays) : '',
-          inclusiveDates: formatInclusiveMonthDates(request.startDate, request.endDate),
-          locationType: ['Vacation Leave', 'Special Privilege Leave'].includes(request.leaveDetails?.leaveType)
-            ? request.leaveDetails?.locationType || ''
-            : '',
-          destination: ['Vacation Leave', 'Special Privilege Leave'].includes(request.leaveDetails?.leaveType)
-            ? request.leaveDetails?.destination || ''
-            : '',
-          sickTreatment: request.leaveDetails?.leaveType === 'Sick Leave'
-            ? request.leaveDetails?.sickTreatment || ''
-            : '',
-          illness: ['Sick Leave', 'Special Leave Benefits for Women'].includes(request.leaveDetails?.leaveType)
-            ? request.leaveDetails?.illness || ''
-            : '',
-          studyPurposes: request.leaveDetails?.leaveType === 'Study Leave'
-            ? (request.leaveDetails?.studyPurposes || []).join(', ')
-            : '',
-          otherPurpose: ['Study Leave', 'Others'].includes(request.leaveDetails?.leaveType)
-            ? request.leaveDetails?.otherPurpose || ''
-            : '',
-          commutation: request.leaveDetails?.commutation || ''
-        });
-
-        const formUrl = `leaveform.html?${params.toString()}`;
-        if (formWindow && !formWindow.closed) {
-          formWindow.opener = null;
-          formWindow.location.replace(formUrl);
-          return;
+        const applicant = employees.find(user => user.id === request.applicantId) ||
+          (currentUser?.id === request.applicantId ? currentUser : { name: request.applicantName || '' });
+        const applicantName = splitProfileName(applicant);
+        const leaveDetails = request.leaveDetails || {};
+        const leaveType = leaveDetails.leaveType || request.subType || '';
+        const leaveTypeRows = {
+          'Vacation Leave': 'B11',
+          'Mandatory/Forced Leave': 'B13',
+          'Sick Leave': 'B15',
+          'Maternity Leave': 'B17',
+          'Paternity Leave': 'B19',
+          'Special Privilege Leave': 'B21',
+          'Solo Parent Leave': 'B23',
+          'Study Leave': 'B25',
+          '10-Day VAWC Leave': 'B27',
+          'Rehabilitation Privilege': 'B29',
+          'Special Leave Benefits for Women': 'B31',
+          'Special Emergency (Calamity) Leave': 'B33',
+          'Adoption Leave': 'B35'
+        };
+        const studyPurposes = new Set(leaveDetails.studyPurposes || []);
+        const purpose = String(leaveDetails.otherPurpose || '').trim();
+        const lowerPurpose = purpose.toLocaleLowerCase();
+        const response = await fetch('/assets/csc-leave-template.xlsx');
+        if (!response.ok) {
+          throw new Error(`Could not load the CSC Excel template (${response.status}).`);
         }
-        window.open(formUrl, '_blank', 'noopener,noreferrer');
+        const zip = await JSZip.loadAsync(await response.arrayBuffer());
+        const worksheetFile = zip.file('xl/worksheets/sheet1.xml');
+        if (!worksheetFile) throw new Error('The CSC Excel template is missing its first worksheet.');
+        const worksheet = new DOMParser().parseFromString(
+          await worksheetFile.async('string'),
+          'application/xml'
+        );
+        if (worksheet.getElementsByTagName('parsererror').length) {
+          throw new Error('The CSC Excel template worksheet could not be read.');
+        }
+
+        const spreadsheetNamespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        const getColumnNumber = reference => {
+          const letters = reference.match(/^[A-Z]+/)?.[0] || '';
+          return Array.from(letters).reduce(
+            (number, letter) => number * 26 + letter.charCodeAt(0) - 64,
+            0
+          );
+        };
+        const findCell = address =>
+          Array.from(worksheet.getElementsByTagNameNS(spreadsheetNamespace, 'c'))
+            .find(item => item.getAttribute('r') === address);
+        const clearCellText = address => {
+          const cell = findCell(address);
+          if (!cell) return;
+          Array.from(cell.children)
+            .filter(child => ['f', 'v', 'is'].includes(child.localName))
+            .forEach(child => cell.removeChild(child));
+          cell.removeAttribute('t');
+        };
+        const setCellText = (address, value) => {
+          if (value === undefined || value === null || String(value) === '') return;
+          let cell = findCell(address);
+          if (!cell) {
+            const rowNumber = address.match(/\d+$/)?.[0];
+            const row = Array.from(worksheet.getElementsByTagNameNS(spreadsheetNamespace, 'row'))
+              .find(item => item.getAttribute('r') === rowNumber);
+            if (!row) throw new Error(`The CSC Excel template is missing row ${rowNumber}.`);
+            cell = worksheet.createElementNS(spreadsheetNamespace, 'c');
+            cell.setAttribute('r', address);
+            const nextCell = Array.from(row.children).find(item =>
+              item.localName === 'c' &&
+              getColumnNumber(item.getAttribute('r')) > getColumnNumber(address)
+            );
+            row.insertBefore(cell, nextCell || null);
+          }
+
+          Array.from(cell.children)
+            .filter(child => ['f', 'v', 'is'].includes(child.localName))
+            .forEach(child => cell.removeChild(child));
+          cell.setAttribute('t', 'inlineStr');
+          const inlineString = worksheet.createElementNS(spreadsheetNamespace, 'is');
+          const run = worksheet.createElementNS(spreadsheetNamespace, 'r');
+          const runProperties = worksheet.createElementNS(spreadsheetNamespace, 'rPr');
+          runProperties.appendChild(worksheet.createElementNS(spreadsheetNamespace, 'b'));
+          run.appendChild(runProperties);
+          const text = worksheet.createElementNS(spreadsheetNamespace, 't');
+          text.textContent = String(value).toUpperCase();
+          text.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
+          run.appendChild(text);
+          inlineString.appendChild(run);
+          cell.appendChild(inlineString);
+        };
+        const markCell = address => setCellText(address, 'X');
+        [
+          'B5', 'E5', 'G5', 'I5', 'A7', 'E7', 'I7',
+          ...Object.values(leaveTypeRows),
+          'A39', 'C39',
+          'H13', 'H15', 'H19', 'H21', 'H33', 'H35', 'H39', 'H41', 'I27', 'I37',
+          'B45', 'B48', 'H45', 'H47'
+        ].forEach(clearCellText);
+        const filedAt = new Date(request.dateFiled || '');
+        const filedDate = Number.isNaN(filedAt.getTime())
+          ? request.dateFiled || ''
+          : new Intl.DateTimeFormat('en-PH', {
+            month: 'long',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: 'Asia/Manila'
+          }).format(filedAt);
+
+        setCellText('B5', request.section || applicant.dept || '');
+        setCellText('E5', applicantName.lastName);
+        setCellText('G5', applicantName.firstName);
+        setCellText('I5', applicantName.middleName);
+        setCellText('A7', filedDate);
+        setCellText('E7', leaveDetails.position || applicant.title || '');
+        setCellText('I7', leaveDetails.salary || applicant.salary || '');
+
+        if (leaveTypeRows[leaveType]) {
+          markCell(leaveTypeRows[leaveType]);
+        } else {
+          markCell('A39');
+          setCellText(
+            'C39',
+            leaveType === 'Wellness Leave'
+              ? 'Wellness Leave'
+              : leaveDetails.leaveTypeOther || leaveType || 'Others'
+          );
+        }
+
+        if (['Vacation Leave', 'Special Privilege Leave'].includes(leaveType)) {
+          if (leaveDetails.locationType === 'Within the Philippines') {
+            markCell('H13');
+            setCellText('I13', `Within the Philippines ${leaveDetails.destination || ''}`);
+          } else if (leaveDetails.locationType === 'Abroad') {
+            markCell('H15');
+            setCellText('I15', `Abroad (Specify) ${leaveDetails.destination || ''}`);
+          }
+        }
+        if (leaveType === 'Sick Leave') {
+          if (leaveDetails.sickTreatment === 'In Hospital') {
+            markCell('H19');
+            setCellText('I19', `In Hospital (Specify Illness) ${leaveDetails.illness || ''}`);
+          } else if (leaveDetails.sickTreatment === 'Out Patient') {
+            markCell('H21');
+            setCellText('I21', `Out Patient (Specify Illness) ${leaveDetails.illness || ''}`);
+          }
+        }
+        if (leaveType === 'Special Leave Benefits for Women' && leaveDetails.illness) {
+          setCellText('I27', leaveDetails.illness);
+        }
+        if (leaveType === 'Study Leave') {
+          if (studyPurposes.has("Completion of Master's Degree")) markCell('H33');
+          if (studyPurposes.has('BAR/Board Examination Review')) markCell('H35');
+        }
+        if (lowerPurpose.includes('monetization')) markCell('H39');
+        if (lowerPurpose.includes('terminal leave')) markCell('H41');
+        if (purpose && !lowerPurpose.includes('monetization') && !lowerPurpose.includes('terminal leave')) {
+          setCellText('I37', purpose);
+        }
+
+        setCellText('B45', request.totalDays ?? '');
+        setCellText('B48', formatInclusiveMonthDates(request.startDate, request.endDate));
+        markCell(leaveDetails.commutation === 'Requested' ? 'H47' : 'H45');
+
+        zip.file('xl/worksheets/sheet1.xml', new XMLSerializer().serializeToString(worksheet));
+        const workbook = await zip.generateAsync({
+          type: 'blob',
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        const safeName = String(applicant.name || request.applicantName || 'Employee')
+          .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+          .trim()
+          .replace(/\s+/g, '-');
+        const requestId = String(request.id || 'Leave')
+          .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-');
+        const downloadUrl = URL.createObjectURL(workbook);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = `CS-Form-No-6-${safeName || 'Employee'}-${requestId}.xlsx`;
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
       };
 
       const openCOSLeaveForm = request => {
@@ -3686,7 +4008,22 @@
           setFormData(createEmptyForm(currentUser));
           setFormType('');
           setActiveTab('dashboard');
-          return triggerToast(`Request ${id} is saved on this device and will sync after reconnection.`, 'success');
+          let workbookDownloadError = null;
+          if (currentUser.employmentType === 'Permanent' && formType === 'Leave') {
+            try {
+              await downloadCSCLeaveWorkbook(queuedRequest);
+            } catch (error) {
+              workbookDownloadError = error.message;
+            }
+          }
+          return triggerToast(
+            `Request ${id} is saved on this device and will sync after reconnection.${workbookDownloadError
+              ? ` CSC Excel download failed: ${workbookDownloadError}. Retry it from My Requests.`
+              : currentUser.employmentType === 'Permanent' && formType === 'Leave'
+                ? ' The CSC Excel form was downloaded and is ready to print.'
+                : ''}`,
+            workbookDownloadError ? 'error' : 'success'
+          );
         }
 
         let created;
@@ -3704,6 +4041,18 @@
         setRequests(prev => [created, ...prev]);
         setFormData(createEmptyForm(currentUser));
         setFormType('');
+        let workbookDownloadError = null;
+        if (
+          currentUser.employmentType === 'Permanent' &&
+          created.type === 'Leave' &&
+          created.leaveDetails?.formVariant !== 'COS'
+        ) {
+          try {
+            await downloadCSCLeaveWorkbook(created);
+          } catch (error) {
+            workbookDownloadError = error.message;
+          }
+        }
         let approverNotificationError = null;
         try {
           if (formType === IT_SERVICE_REQUEST_TYPE) {
@@ -3749,13 +4098,15 @@
         if (created.type === 'Leave') {
           const leaveReportInstructions = created.leaveDetails?.formVariant === 'COS'
             ? 'View it from My Requests using View Copy > Print Request, then print or save it as a PDF when ready.'
-            : 'From My Requests, choose View Copy > Print Request, then Open CSC Form No. 6 to generate the form. Print it or save it as a PDF when ready.';
+            : workbookDownloadError
+              ? `The request was saved, but the CSC Excel download failed: ${workbookDownloadError}. Retry it from My Requests.`
+              : 'The completed CSC Excel form was downloaded and is ready to print. You can download another copy from My Requests.';
           const departmentHeadWorkflowNotice = currentUser.role === 'Department Head'
             ? ' It will be reviewed by Human Resource, then the Administrative Officer V and Chief of Hospital; your Department Head self-approval step is skipped.'
             : '';
           triggerToast(
             `Request ${created.id} saved${approverNotificationError ? `, but approver notification failed: ${approverNotificationError}` : ''}.${departmentHeadWorkflowNotice} ${leaveReportInstructions}`,
-            approverNotificationError ? 'error' : 'success'
+            approverNotificationError || workbookDownloadError ? 'error' : 'success'
           );
         }
         setActiveTab('dashboard');
@@ -4841,10 +5192,14 @@
         );
       }
 
-      const desktopSidebarNavButtonClass = isActive => `group flex min-h-11 w-full min-w-0 items-center gap-3 rounded-xl px-3 py-2 text-left text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
-        isActive
-          ? 'bg-indigo-600 text-white'
-          : 'text-slate-400 hover:bg-slate-900 hover:text-slate-100'
+      const desktopSidebarNavButtonClass = (isActive, isPrimary = false) => `group flex min-h-11 w-full min-w-0 items-center gap-3 rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+        isPrimary
+          ? isActive
+            ? 'border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-950/30'
+            : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400/40 hover:bg-emerald-500/15'
+          : isActive
+            ? 'border-emerald-400/20 bg-gradient-to-r from-emerald-500/20 to-emerald-500/5 text-emerald-100 shadow-sm shadow-emerald-950/20'
+            : 'border-transparent text-slate-400 hover:border-slate-800 hover:bg-slate-900/80 hover:text-slate-100'
       }`;
       const desktopSidebarNavIconClass = isActive =>
         `h-5 w-5 shrink-0 ${isActive ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'}`;
@@ -5035,10 +5390,10 @@
           )}
 
           {/* SIDEBAR */}
-          <aside className="w-full lg:w-64 lg:shrink-0 sticky top-0 z-20 lg:h-screen lg:overflow-y-auto bg-slate-950/95 backdrop-blur-sm border-b lg:border-b-0 lg:border-r border-slate-800 flex flex-col">
-            <div className="p-5 sm:p-6 lg:p-4 border-b border-slate-800 flex items-center justify-between">
+          <aside className="w-full lg:w-64 lg:shrink-0 sticky top-0 z-20 lg:h-screen lg:overflow-y-auto bg-slate-950/95 backdrop-blur-sm border-b lg:border-b-0 lg:border-r border-slate-800 lg:shadow-xl lg:shadow-black/10 flex flex-col">
+            <div className="p-5 sm:p-6 lg:p-4 border-b border-slate-800 flex items-center justify-between lg:flex-col lg:items-stretch lg:gap-4 lg:bg-gradient-to-b lg:from-slate-900/70 lg:to-transparent">
               <div className="flex items-center space-x-4 lg:space-x-3 min-w-0">
-                <div className="p-3 lg:p-2 rounded-xl bg-gradient-to-br from-green-400 to-emerald-700 text-white">
+                <div className="p-3 lg:p-2 rounded-xl bg-gradient-to-br from-green-400 to-emerald-700 text-white lg:shadow-lg lg:shadow-emerald-950/30 lg:ring-1 lg:ring-white/10">
                   <Icon name="layers" className="w-7 h-7" />
                 </div>
                 <div>
@@ -5048,7 +5403,7 @@
                 </div>
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1 lg:w-full lg:justify-end lg:gap-2 lg:rounded-xl lg:border lg:border-slate-800 lg:bg-slate-900/60 lg:p-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -5058,7 +5413,7 @@
                   }}
                   aria-label={`Switch to ${isLightMode ? 'dark' : 'light'} mode`}
                   title={`Switch to ${isLightMode ? 'dark' : 'light'} mode`}
-                  className="p-2.5 lg:p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-900 transition-all"
+                  className="rounded-xl p-2.5 text-slate-400 transition-all hover:bg-slate-900 hover:text-white lg:flex lg:h-9 lg:w-9 lg:shrink-0 lg:items-center lg:justify-center lg:border lg:border-transparent lg:p-0 lg:transition-colors lg:hover:border-slate-700 lg:hover:bg-slate-800 lg:focus-visible:outline-none lg:focus-visible:ring-2 lg:focus-visible:ring-emerald-400"
                 >
                   <Icon name={isLightMode ? 'moon' : 'sun'} className="w-5 h-5" />
                 </button>
@@ -5072,7 +5427,7 @@
                     aria-expanded={showNotifPanel}
                     aria-controls="notifications-panel"
                     title="Notifications"
-                    className="p-2.5 lg:p-2 text-slate-400 hover:text-white relative rounded-xl hover:bg-slate-900 transition-all"
+                    className="relative rounded-xl p-2.5 text-slate-400 transition-all hover:bg-slate-900 hover:text-white lg:flex lg:h-9 lg:w-9 lg:shrink-0 lg:items-center lg:justify-center lg:border lg:border-transparent lg:p-0 lg:transition-colors lg:hover:border-slate-700 lg:hover:bg-slate-800 lg:focus-visible:outline-none lg:focus-visible:ring-2 lg:focus-visible:ring-emerald-400"
                   >
                     <Icon name="bell" className="w-5 h-5" />
                     {userUnreadNotifs.length > 0 && (
@@ -5177,6 +5532,18 @@
                     </div>
                   )}
                 </div>
+                {isWindowsBrowser && (
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    aria-label="Log out"
+                    title="Log out"
+                    className="hidden h-9 shrink-0 items-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 text-xs font-semibold text-rose-300 transition-colors hover:border-rose-400/40 hover:bg-rose-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400 lg:flex"
+                  >
+                    <Icon name="logout" className="h-4 w-4" />
+                    <span>Log out</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -5240,13 +5607,53 @@
             )}
 
             {/* NAV LINKS */}
-            <nav className="hidden lg:flex flex-col flex-1 min-w-0 px-3 gap-1 mt-4 pb-3">
+            <nav aria-label="Main navigation" className="hidden lg:flex flex-col flex-1 min-w-0 px-3 gap-1 mt-3 pb-4">
+              <p className="px-3 pb-1 pt-2 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Workspace</p>
               <button 
                 onClick={() => handleNavigationClick('dashboard')} 
+                aria-current={activeTab === 'dashboard' ? 'page' : undefined}
                 className={desktopSidebarNavButtonClass(activeTab === 'dashboard')}
               >
                 <Icon name="sliders" className={desktopSidebarNavIconClass(activeTab === 'dashboard')} />
                 <span>Dashboard</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNavigationClick('new-request')}
+                aria-current={activeTab === 'new-request' ? 'page' : undefined}
+                className={desktopSidebarNavButtonClass(activeTab === 'new-request', true)}
+              >
+                <Icon name="plus" className="h-5 w-5 shrink-0 text-emerald-300" />
+                <span>File New Request</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNavigationClick('archives')}
+                aria-current={activeTab === 'archives' ? 'page' : undefined}
+                className={desktopSidebarNavButtonClass(activeTab === 'archives')}
+              >
+                <Icon name="archive" className={desktopSidebarNavIconClass(activeTab === 'archives')} />
+                <span className="min-w-0 flex-1">My Requests</span>
+                <span className="shrink-0 rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-300 group-hover:bg-slate-700">
+                  {myArchivedCopies.length}
+                </span>
+                {requestsForApproval.length > 0 && (
+                  <span className="shrink-0 rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-slate-950">
+                    {requestsForApproval.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleNavigationClick('announcements')}
+                aria-current={activeTab === 'announcements' ? 'page' : undefined}
+                className={desktopSidebarNavButtonClass(activeTab === 'announcements')}
+              >
+                <Icon name="bell" className={desktopSidebarNavIconClass(activeTab === 'announcements')} />
+                <span>Announcements</span>
               </button>
 
               <button
@@ -5257,27 +5664,6 @@
               >
                 <Icon name="message-circle" className={desktopSidebarNavIconClass(activeTab === 'suggestions')} />
                 <span>Suggestions</span>
-              </button>
-
-              <button 
-                onClick={() => handleNavigationClick('new-request')} 
-                className={desktopSidebarNavButtonClass(activeTab === 'new-request')}
-              >
-                <Icon name="plus" className={desktopSidebarNavIconClass(activeTab === 'new-request')} />
-                <span>File New Request</span>
-              </button>
-
-              <button 
-                onClick={() => handleNavigationClick('archives')} 
-                className={desktopSidebarNavButtonClass(activeTab === 'archives')}
-              >
-                <Icon name="archive" className={desktopSidebarNavIconClass(activeTab === 'archives')} />
-                <span className="flex-1">My Requests ({myArchivedCopies.length})</span>
-                {requestsForApproval.length > 0 && (
-                  <span className="ml-auto px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-bold text-[10px]">
-                    {requestsForApproval.length}
-                  </span>
-                )}
               </button>
 
               {canManageITServiceTickets && (
@@ -5306,6 +5692,13 @@
                 <Icon name="wallet" className={desktopSidebarNavIconClass(activeTab === 'salary-portal')} />
                 <span className="min-w-0 flex-1">Salary Portal</span>
               </button>
+
+              {(currentUser.role === 'Department Head' && currentUser.status === 'Approved' ||
+                canManageLeaveCredits ||
+                currentUser.role === 'Chief of Hospital' ||
+                canGenerateSuggestionQr) && (
+                <p className="px-3 pb-1 pt-4 text-[10px] font-bold uppercase tracking-[0.18em] text-slate-500">Management</p>
+              )}
 
 {currentUser.role === 'Department Head' && currentUser.status === 'Approved' && (
                 <button
@@ -5553,6 +5946,148 @@
                 </button>
               </div>
             )}
+
+            {activeTab === 'announcements' && (
+              <section className="mx-auto w-full max-w-5xl space-y-4">
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-white">Hospital Announcements</h2>
+                    <p className="mt-1 text-xs text-slate-400">Updates and notices for all hospital staff.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={refreshAnnouncements}
+                    disabled={announcementsLoading}
+                    className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {announcementsLoading ? 'Refreshing…' : 'Refresh'}
+                  </button>
+                </div>
+
+                {canManageAnnouncements && (
+                  <form onSubmit={handleSaveAnnouncement} className="space-y-3 rounded-2xl border border-emerald-500/20 bg-slate-950/70 p-4 sm:p-5">
+                    <h3 className="text-sm font-bold text-white">
+                      {editingAnnouncementId ? 'Edit announcement' : 'Post an announcement'}
+                    </h3>
+                    <label className="block space-y-1">
+                      <span className="block text-[10px] font-semibold text-slate-400">Title</span>
+                      <input
+                        type="text"
+                        value={announcementDraft.title}
+                        onChange={event => setAnnouncementDraft(current => ({ ...current, title: event.target.value }))}
+                        maxLength={120}
+                        required
+                        placeholder="Announcement title"
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="block text-[10px] font-semibold text-slate-400">Announcement</span>
+                      <textarea
+                        value={announcementDraft.message}
+                        onChange={event => setAnnouncementDraft(current => ({ ...current, message: event.target.value }))}
+                        maxLength={5000}
+                        rows={5}
+                        required
+                        placeholder="Write the announcement for all staff"
+                        className="w-full resize-y rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs leading-relaxed text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                      />
+                      <span className="block text-right text-[10px] text-slate-500">
+                        {announcementDraft.message.length}/5000
+                      </span>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="block text-[10px] font-semibold text-slate-400">Expiration date and time (Philippine time)</span>
+                      <input
+                        type="datetime-local"
+                        value={announcementDraft.expiresAt}
+                        onChange={event => setAnnouncementDraft(current => ({ ...current, expiresAt: event.target.value }))}
+                        min={minimumManilaDateTimeInput()}
+                        required
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-emerald-400 focus:outline-none"
+                      />
+                    </label>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      {editingAnnouncementId && (
+                        <button
+                          type="button"
+                          onClick={cancelAnnouncementEdit}
+                          className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:bg-slate-800"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={savingAnnouncement || !announcementDraft.title.trim() || !announcementDraft.message.trim() || !announcementDraft.expiresAt}
+                        className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {savingAnnouncement ? 'Saving…' : editingAnnouncementId ? 'Save changes' : 'Publish announcement'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {announcementsError && (
+                  <p role="alert" className="rounded-xl border border-rose-500/25 bg-rose-950/30 px-4 py-3 text-xs text-rose-200">
+                    {announcementsError}
+                  </p>
+                )}
+
+                {announcementsLoading && announcements.length === 0 ? (
+                  <p role="status" className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5 text-xs text-slate-400">
+                    Loading announcements…
+                  </p>
+                ) : announcements.length === 0 && !announcementsError ? (
+                  <p className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/50 p-8 text-center text-xs text-slate-400">
+                    No announcements have been posted yet.
+                  </p>
+                ) : announcements.length > 0 ? (
+                  <div className="space-y-3">
+                    {announcements.map(announcement => (
+                      <article key={announcement.id} className="rounded-2xl border border-slate-800 bg-slate-950/70 p-4 sm:p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <h3 className="break-words text-sm font-bold text-white">{announcement.title}</h3>
+                            <p className="mt-1 text-[10px] text-slate-500">
+                              Posted by {announcement.authorName} · {new Date(announcement.createdAt).toLocaleString('en-PH')}
+                              {announcement.updatedAt && announcement.updatedAt !== announcement.createdAt && ' · Edited'}
+                            </p>
+                            <p className="mt-1 text-[10px] text-amber-300/80">
+                              Expires {formatManilaAnnouncementDateTime(announcement.expiresAt)} Philippine time
+                            </p>
+                          </div>
+                          {canManageAnnouncements && (
+                            <div className="flex shrink-0 items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => editAnnouncement(announcement)}
+                                disabled={savingAnnouncement || deletingAnnouncementId !== null}
+                                className="rounded-lg border border-slate-700 px-3 py-1.5 text-[10px] font-semibold text-slate-300 transition-colors hover:bg-slate-800 disabled:opacity-50"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteAnnouncement(announcement)}
+                                disabled={deletingAnnouncementId !== null || savingAnnouncement}
+                                className="rounded-lg border border-rose-500/25 px-3 py-1.5 text-[10px] font-semibold text-rose-300 transition-colors hover:bg-rose-500/10 disabled:opacity-50"
+                              >
+                                {deletingAnnouncementId === announcement.id ? 'Deleting…' : 'Delete'}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <p className="mt-3 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-300">
+                          {announcement.message}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                ) : null}
+              </section>
+            )}
+
             {activeTab === 'suggestions' && (
               <section className="mx-auto w-full max-w-5xl space-y-4">
                 <div className="flex flex-wrap items-end justify-between gap-3">
@@ -6147,6 +6682,20 @@
                       <span className="min-w-0 flex-1">Salary Portal</span>
                       <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
                     </button>
+                    {canViewPersonalLeaveCredits && (
+                      <button
+                        type="button"
+                        onClick={() => handleNavigationClick('personal-leave-credits')}
+                        aria-label="View my leave credits"
+                        className="group flex min-h-16 items-center justify-between gap-2 rounded-2xl border border-emerald-500/25 bg-emerald-950/40 px-3 text-left text-xs font-bold text-slate-200 shadow-sm transition hover:border-emerald-400/50 hover:bg-slate-900 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-400/25 bg-emerald-500/10 text-emerald-300 shadow-inner">
+                          <Icon name="calendar" className="h-6 w-6 transition-transform group-hover:scale-110" />
+                        </span>
+                        <span className="min-w-0 flex-1">Leave Credits</span>
+                        <Icon name="chevron-right" className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-hover:translate-x-0.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleNavigationClick('suggestions')}
@@ -6224,20 +6773,7 @@
                       </button>
                     )}
                   </div>
-                  {canViewPersonalLeaveCredits ? (
-                    <div className="col-span-2 grid grid-cols-2 gap-3 xl:col-span-4 xl:grid-cols-4" aria-label={`Leave credit balances for ${currentUser.name}`}>
-                      {LEAVE_CREDIT_TYPES.map(credit => (
-                        <section key={credit.key} className="min-h-[6.25rem] min-w-0 rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-emerald-950/70 to-slate-950 p-3">
-                          <div className="flex items-start justify-between gap-2">
-                            <p className="text-[9px] font-bold uppercase leading-tight tracking-wide text-emerald-300">{credit.label}</p>
-                            <Icon name={credit.icon} className="h-3 w-3 shrink-0 text-emerald-300" />
-                          </div>
-                          <p className="mt-2 text-xl font-black text-white sm:text-2xl">{currentUser.leaveCredits?.[credit.key] ?? 'Not set'}</p>
-                          <p className="text-[9px] text-slate-500">days remaining</p>
-                        </section>
-                      ))}
-                    </div>
-                  ) : !currentUser.role.includes('Employee') && !canManageLeaveCredits ? (
+                  {currentUser.role !== 'Admin' && !currentUser.role.includes('Employee') && !canManageLeaveCredits ? (
                     <section className="rounded-2xl border border-amber-500/20 bg-slate-950 p-4 lg:col-span-2 lg:flex lg:min-h-[6.25rem] lg:items-center lg:gap-4 lg:p-3 xl:col-span-4">
                       <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300 lg:shrink-0">Awaiting Your Review</p>
                       <p className="mt-2 text-2xl font-black text-white lg:mt-0">{requestsForApproval.length}</p>
@@ -6246,7 +6782,98 @@
                   ) : null}
                 </div>
 
+                <section className="space-y-3 rounded-2xl border border-sky-500/20 bg-gradient-to-br from-sky-950/40 to-slate-950/80 p-4 shadow-lg sm:p-5" aria-labelledby="announcements-preview-title">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-400/25 bg-sky-500/10 text-sky-300">
+                        <Icon name="bell" className="h-5 w-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <h3 id="announcements-preview-title" className="text-sm font-bold text-white">Announcements</h3>
+                        <p className="mt-0.5 text-[10px] text-slate-400">Updates and notices for all hospital staff</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleNavigationClick('announcements')}
+                      className="inline-flex items-center gap-1 rounded-lg border border-sky-400/25 px-3 py-2 text-[10px] font-bold text-sky-200 transition-colors hover:bg-sky-400/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+                    >
+                      View all
+                      <Icon name="chevron-right" className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  {announcementsError && (
+                    <p role="alert" className="rounded-lg border border-rose-500/25 bg-rose-950/30 px-3 py-2 text-[10px] text-rose-200">
+                      {announcementsError}
+                    </p>
+                  )}
+                  {announcements.length > 0 ? (
+                    <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                      {announcements.slice(0, 3).map(announcement => (
+                        <article key={announcement.id} className="min-w-0 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                          <h4 className="truncate text-xs font-bold text-slate-100">{announcement.title}</h4>
+                          <p className="mt-1 text-[9px] text-slate-500">
+                            {new Date(announcement.createdAt).toLocaleDateString('en-PH')} · {announcement.authorName}
+                          </p>
+                          <p className="mt-1 text-[9px] text-amber-300/80">
+                            Expires {formatManilaAnnouncementDateTime(announcement.expiresAt)} Philippine time
+                          </p>
+                          <p className="mt-2 line-clamp-2 whitespace-pre-wrap break-words text-[10px] leading-relaxed text-slate-300">
+                            {announcement.message}
+                          </p>
+                        </article>
+                      ))}
+                    </div>
+                  ) : announcementsLoading && !announcementsError ? (
+                    <p role="status" className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 text-center text-xs text-slate-400">
+                      Loading announcements…
+                    </p>
+                  ) : !announcementsError ? (
+                    <p className="rounded-xl border border-dashed border-slate-700 bg-slate-950/40 p-4 text-center text-xs text-slate-400">
+                      No announcements have been posted yet.
+                    </p>
+                  ) : null}
+                </section>
+
               </div>
+            )}
+
+            {activeTab === 'personal-leave-credits' && canViewPersonalLeaveCredits && (
+              <section className="mx-auto w-full max-w-5xl space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-lg font-bold text-white">My Leave Credits</h2>
+                    <p className="mt-1 text-xs text-slate-400">View your available leave balances.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleNavigationClick('dashboard')}
+                    className="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-300 transition-colors hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    Back to Dashboard
+                  </button>
+                </div>
+                <div
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
+                  aria-label={`Leave credit balances for ${currentUser.name}`}
+                >
+                  {LEAVE_CREDIT_TYPES.map(credit => (
+                    <section
+                      key={credit.key}
+                      className="min-h-28 rounded-2xl border border-emerald-500/20 bg-gradient-to-br from-emerald-950/70 to-slate-950 p-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <p className="text-xs font-bold leading-snug text-emerald-300">{credit.label}</p>
+                        <Icon name={credit.icon} className="h-4 w-4 shrink-0 text-emerald-300" />
+                      </div>
+                      <p className="mt-3 text-2xl font-black text-white">
+                        {currentUser.leaveCredits?.[credit.key] ?? 'Not set'}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-slate-500">days remaining</p>
+                    </section>
+                  ))}
+                </div>
+              </section>
             )}
 
             {activeTab === 'position-titles' && canManageLeaveCredits && (
@@ -8324,9 +8951,9 @@
                     <button
                       type="button"
                       onClick={() => openCSCLeaveForm(printModalRequest)}
-                      className="px-4 py-2 bg-sky-700 text-white font-bold text-xs rounded-xl"
+                      className="px-4 py-2 bg-emerald-700 text-white font-bold text-xs rounded-xl"
                     >
-                      Open CSC Form No. 6
+                      Download CSC Excel Form
                     </button>
                   )}
                   <button

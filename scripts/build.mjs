@@ -17,11 +17,18 @@ for (const file of ["leaveform.html", "cospleaveform.html", "palawan-seal.jpg", 
   copyFileSync(resolve(root, file), resolve(output, file));
 }
 
+mkdirSync(resolve(output, "assets"), { recursive: true });
+copyFileSync(
+  resolve(root, "assets", "csc-leave-template.xlsx"),
+  resolve(output, "assets", "csc-leave-template.xlsx")
+);
+
 const browserRuntimeFiles = [
   ["@tailwindcss/browser/dist/index.global.js", "tailwind.js"],
   ["react/umd/react.production.min.js", "react.js"],
   ["react-dom/umd/react-dom.production.min.js", "react-dom.js"],
   ["@babel/standalone/babel.min.js", "babel.js"],
+  ["jszip/dist/jszip.min.js", "jszip.js"],
 ];
 
 for (const [source, fileName] of browserRuntimeFiles) {
