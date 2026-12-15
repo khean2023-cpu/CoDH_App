@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CoDH App">
   <meta name="application-name" content="CoDH App">
-  <meta name="app-version" content="1.36">
+  <meta name="app-version" content="1.37">
   <script>
     (() => {
       document.documentElement.classList.add('app-launching');
@@ -3350,263 +3350,53 @@
         }));
       };
 
-      const openCSCLeaveForm = request => {
+      const openCSCLeaveForm = (request, formWindow = null) => {
         if (
           request.type !== 'Leave' ||
           request.leaveDetails?.formVariant === 'COS'
         ) return;
 
-        const applicant = employees.find(user => user.id === request.applicantId) ||
-          (currentUser?.id === request.applicantId ? currentUser : { name: request.applicantName || '' });
-        const applicantName = splitProfileName(applicant);
-        const leaveDetails = request.leaveDetails || {};
-        const leaveType = leaveDetails.leaveType || request.subType || '';
-        const displayedLeaveType = CSC_LEAVE_TYPES.includes(leaveType) && leaveType !== 'Wellness Leave'
-          ? leaveType
-          : 'Others';
-        const otherLeaveType = leaveType === 'Wellness Leave'
-          ? 'Wellness Leave'
-          : leaveDetails.leaveTypeOther || '';
-        const filedAt = new Date(request.dateFiled || '');
-        const filedDate = Number.isNaN(filedAt.getTime())
-          ? request.dateFiled || ''
-          : new Intl.DateTimeFormat('en-PH', {
-            month: 'long',
-            day: 'numeric',
-            year: 'numeric'
-          }).format(filedAt);
-        const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, character => ({
-          '&': '&amp;',
-          '<': '&lt;',
-          '>': '&gt;',
-          '"': '&quot;',
-          "'": '&#39;'
-        })[character]);
-        const checkbox = checked => `<span class="checkbox">${checked ? '✓' : ''}</span>`;
-        const leaveTypes = [
-          ['Vacation Leave', 'Vacation Leave (Sec. 51, Rule XVI, Omnibus Rules Implementing E.O. No. 292)'],
-          ['Mandatory/Forced Leave', 'Mandatory/Forced Leave (Sec. 25, Rule XVI, Omnibus Rules Implementing E.O. No. 292)'],
-          ['Sick Leave', 'Sick Leave (Sec. 43, Rule XVI, Omnibus Rules Implementing E.O. No. 292)'],
-          ['Maternity Leave', 'Maternity Leave (R.A. No. 11210 / IRR issued by CSC, DOLE and SSS)'],
-          ['Paternity Leave', 'Paternity Leave (R.A. No. 8187 / CSC MC No. 71, s. 1998, as amended)'],
-          ['Special Privilege Leave', 'Special Privilege Leave (Sec. 21, Rule XVI, Omnibus Rules Implementing E.O. No. 292)'],
-          ['Solo Parent Leave', 'Solo Parent Leave (RA No. 8972 / CSC MC No. 8, s. 2004)'],
-          ['Study Leave', 'Study Leave (Sec. 68, Rule XVI, Omnibus Rules Implementing E.O. No. 292)'],
-          ['10-Day VAWC Leave', '10-Day VAWC Leave (RA No. 9262 / CSC MC No. 15, s. 2005)'],
-          ['Rehabilitation Privilege', 'Rehabilitation Privilege (Sec. 55, Rule XVI, Omnibus Rules Implementing E.O. No. 292)'],
-          ['Special Leave Benefits for Women', 'Special Leave Benefits for Women (RA No. 9710 / CSC MC No. 25, s. 2010)'],
-          ['Special Emergency (Calamity) Leave', 'Special Emergency (Calamity) Leave (CSC MC No. 2, s. 2012, as amended)'],
-          ['Adoption Leave', 'Adoption Leave (R.A. No. 8552)'],
-          ['Others', 'Others']
-        ];
-        const leaveTypeRows = leaveTypes.map(([value, label]) => `
-          <div class="choice">${checkbox(displayedLeaveType === value)}<span>${escapeHtml(label)}</span></div>
-        `).join('');
-        const studyPurposes = new Set(leaveDetails.studyPurposes || []);
-        const signature = applicant.signature
-          ? `<img class="applicant-signature" src="${escapeHtml(apiAssetUrl(applicant.signature))}" alt="Applicant signature">`
-          : '';
-        const vacationOrSpecialPrivilege = ['Vacation Leave', 'Special Privilege Leave'].includes(leaveType);
-        const sickLeave = leaveType === 'Sick Leave';
-        const specialLeaveForWomen = leaveType === 'Special Leave Benefits for Women';
-        const studyLeave = leaveType === 'Study Leave';
-        const otherPurpose = leaveDetails.otherPurpose || '';
-        const lowerOtherPurpose = otherPurpose.toLocaleLowerCase();
-        const formHtml = `<!DOCTYPE html>
-          <html lang="en">
-          <head>
-            <meta charset="UTF-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1.0">
-            <title>CS Form No. 6 — ${escapeHtml(applicant.name || 'Leave Application')}</title>
-            <style>
-              @page { size: legal portrait; margin: 0.35in; }
-              * { box-sizing: border-box; }
-              body { margin: 0; color: #111; background: #e5e7eb; font: 9px Arial, sans-serif; }
-              .toolbar { position: sticky; top: 0; z-index: 1; display: flex; justify-content: flex-end; gap: 8px; padding: 10px; background: #111827; }
-              button { border: 0; border-radius: 5px; padding: 8px 14px; color: #fff; background: #047857; font-weight: 700; cursor: pointer; }
-              button.secondary { background: #475569; }
-              .paper { width: 8.5in; min-height: 13in; margin: 14px auto; padding: 0.25in; background: #fff; box-shadow: 0 2px 12px #0003; }
-              .form-head { display: grid; grid-template-columns: 1fr 1fr; align-items: start; margin-bottom: 5px; }
-              .form-code { text-align: right; font-weight: 700; }
-              .government { text-align: center; line-height: 1.35; font-weight: 700; }
-              h1 { margin: 8px 0 7px; text-align: center; font-size: 15px; letter-spacing: .3px; }
-              h2 { margin: 0; padding: 4px; background: #eee; text-align: center; font-size: 10px; }
-              .fields { display: grid; grid-template-columns: 1fr 1.3fr; border-top: 1px solid; border-left: 1px solid; }
-              .field { min-height: 37px; padding: 5px; border-right: 1px solid; border-bottom: 1px solid; }
-              .field-label { display: block; margin-bottom: 3px; font-weight: 700; }
-              .field-value { min-height: 14px; padding-left: 8px; border-bottom: 1px solid #555; font-size: 10px; }
-              .name-fields { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-              .name-part { text-align: center; font-size: 8px; }
-              .name-part .field-value { text-align: left; }
-              .two-columns { display: grid; grid-template-columns: 1fr 1fr; border-left: 1px solid; }
-              .panel { min-width: 0; border-right: 1px solid; border-bottom: 1px solid; }
-              .panel-title { padding: 5px; border-bottom: 1px solid; font-weight: 700; }
-              .panel-body { padding: 5px 7px; }
-              .choice { display: flex; align-items: flex-start; gap: 4px; margin: 2px 0; line-height: 1.2; }
-              .checkbox { display: inline-flex; flex: 0 0 10px; width: 10px; height: 10px; align-items: center; justify-content: center; margin-top: 0; border: 1px solid #222; font-size: 9px; font-weight: 700; line-height: 1; }
-              .subheading { margin: 4px 0 2px; font-weight: 700; }
-              .write-line { display: inline-block; min-width: 95px; min-height: 12px; border-bottom: 1px solid #555; vertical-align: bottom; }
-              .write-line.wide { display: block; width: 100%; margin-top: 2px; }
-              .applicant-signoff { display: flex; min-height: 40px; align-items: end; justify-content: flex-end; padding: 4px 12px; border-right: 1px solid; border-bottom: 1px solid; border-left: 1px solid; }
-              .signature-wrap { position: relative; min-width: 190px; text-align: center; }
-              .applicant-signature { position: absolute; bottom: 12px; left: 50%; max-width: 145px; max-height: 32px; transform: translateX(-50%); object-fit: contain; }
-              .signature-rule { display: block; border-top: 1px solid; padding-top: 2px; }
-              .section-title { margin-top: 7px; border: 1px solid; border-bottom: 0; }
-              .credit-table { width: 100%; border-collapse: collapse; font-size: 8px; }
-              .credit-table th, .credit-table td { height: 18px; border: 1px solid #555; padding: 3px; text-align: center; }
-              .credit-table th:first-child, .credit-table td:first-child { text-align: left; }
-              .signatory { min-height: 42px; margin-top: 8px; padding-top: 4px; text-align: center; line-height: 1.35; }
-              .action-check { margin: 3px 0; }
-              .approved-block { min-height: 90px; padding: 7px; border-right: 1px solid; border-bottom: 1px solid; border-left: 1px solid; }
-              .governor { min-height: 64px; padding-top: 12px; text-align: center; }
-              .governor-signature { width: 190px; margin: 0 auto 3px; border-top: 1px solid; padding-top: 3px; }
-              @media print {
-                body { background: #fff; }
-                .toolbar { display: none; }
-                .paper { width: auto; min-height: 0; margin: 0; padding: 0; box-shadow: none; }
-                h2, .panel-title { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-              }
-            </style>
-          </head>
-          <body>
-            <div class="toolbar">
-              <button class="secondary" onclick="window.close()">Close</button>
-              <button onclick="window.print()">Print / Save as PDF</button>
-            </div>
-            <main class="paper">
-              <div class="form-head">
-                <div class="government">Republic of the Philippines<br>PROVINCIAL GOVERNMENT OF PALAWAN<br>Puerto Princesa City</div>
-                <div class="form-code">Civil Service Form No. 6<br>Revised 2020</div>
-              </div>
-              <h1>APPLICATION FOR LEAVE</h1>
-              <div class="fields">
-                <div class="field"><span class="field-label">1. OFFICE / DEPARTMENT</span><div class="field-value">${escapeHtml(request.section || applicant.dept || '') || '&nbsp;'}</div></div>
-                <div class="field">
-                  <span class="field-label">2. NAME</span>
-                  <div class="name-fields">
-                    <div class="name-part"><div class="field-value">${escapeHtml(applicantName.lastName) || '&nbsp;'}</div>(Last)</div>
-                    <div class="name-part"><div class="field-value">${escapeHtml(applicantName.firstName) || '&nbsp;'}</div>(First)</div>
-                    <div class="name-part"><div class="field-value">${escapeHtml(applicantName.middleName) || '&nbsp;'}</div>(Middle)</div>
-                  </div>
-                </div>
-                <div class="field"><span class="field-label">3. DATE OF FILING</span><div class="field-value">${escapeHtml(filedDate) || '&nbsp;'}</div></div>
-                <div class="field">
-                  <span class="field-label">4. POSITION <span style="float:right">5. SALARY</span></span>
-                  <div style="display:grid;grid-template-columns:1fr 110px;gap:8px">
-                    <div class="field-value">${escapeHtml(leaveDetails.position || applicant.title || '') || '&nbsp;'}</div>
-                    <div class="field-value">${escapeHtml(leaveDetails.salary || applicant.salary || '') || '&nbsp;'}</div>
-                  </div>
-                </div>
-              </div>
-              <h2 class="section-title">6. DETAILS OF APPLICATION</h2>
-              <div class="two-columns">
-                <section class="panel">
-                  <div class="panel-title">6.A TYPE OF LEAVE TO BE AVAILED OF</div>
-                  <div class="panel-body">
-                    ${leaveTypeRows}
-                    <div class="choice">${checkbox(displayedLeaveType === 'Others' && Boolean(otherLeaveType))}<span>Specify other leave type: <span class="write-line">${escapeHtml(otherLeaveType)}</span></span></div>
-                  </div>
-                </section>
-                <section class="panel">
-                  <div class="panel-title">6.B DETAILS OF LEAVE</div>
-                  <div class="panel-body">
-                    <div class="subheading">In case of Vacation / Special Privilege Leave:</div>
-                    <div class="choice">${checkbox(vacationOrSpecialPrivilege && leaveDetails.locationType === 'Within the Philippines')}<span>Within the Philippines <span class="write-line">${escapeHtml(leaveDetails.locationType === 'Within the Philippines' ? leaveDetails.destination : '')}</span></span></div>
-                    <div class="choice">${checkbox(vacationOrSpecialPrivilege && leaveDetails.locationType === 'Abroad')}<span>Abroad (Specify) <span class="write-line">${escapeHtml(leaveDetails.locationType === 'Abroad' ? leaveDetails.destination : '')}</span></span></div>
-                    <div class="subheading">In case of Sick Leave:</div>
-                    <div class="choice">${checkbox(sickLeave && leaveDetails.sickTreatment === 'In Hospital')}<span>In Hospital (Specify Illness) <span class="write-line">${escapeHtml(sickLeave && leaveDetails.sickTreatment === 'In Hospital' ? leaveDetails.illness : '')}</span></span></div>
-                    <div class="choice">${checkbox(sickLeave && leaveDetails.sickTreatment === 'Out Patient')}<span>Out Patient (Specify Illness) <span class="write-line">${escapeHtml(sickLeave && leaveDetails.sickTreatment === 'Out Patient' ? leaveDetails.illness : '')}</span></span></div>
-                    <div class="subheading">In case of Special Leave Benefits for Women:</div>
-                    <div class="choice">${checkbox(specialLeaveForWomen)}<span>Specify illness <span class="write-line">${escapeHtml(specialLeaveForWomen ? leaveDetails.illness : '')}</span></span></div>
-                    <div class="subheading">In case of Study Leave:</div>
-                    <div class="choice">${checkbox(studyLeave && studyPurposes.has("Completion of Master's Degree"))}<span>Completion of Master's Degree</span></div>
-                    <div class="choice">${checkbox(studyLeave && studyPurposes.has('BAR/Board Examination Review'))}<span>BAR / Board Examination Review</span></div>
-                    <div class="subheading">Other purpose:</div>
-                    <div class="choice">${checkbox(lowerOtherPurpose.includes('monetization'))}<span>Monetization of Leave Credits</span></div>
-                    <div class="choice">${checkbox(lowerOtherPurpose.includes('terminal leave'))}<span>Terminal Leave</span></div>
-                    <div class="write-line wide">${escapeHtml(otherPurpose) || '&nbsp;'}</div>
-                  </div>
-                </section>
-              </div>
-              <div class="two-columns">
-                <section class="panel">
-                  <div class="panel-title">6.C NUMBER OF WORKING DAYS APPLIED FOR</div>
-                  <div class="panel-body">
-                    <div class="write-line wide">${escapeHtml(request.totalDays ?? '') || '&nbsp;'}</div>
-                    <div class="subheading" style="margin-top:8px">INCLUSIVE DATES</div>
-                    <div class="write-line wide">${escapeHtml(formatInclusiveMonthDates(request.startDate, request.endDate)) || '&nbsp;'}</div>
-                  </div>
-                </section>
-                <section class="panel">
-                  <div class="panel-title">6.D COMMUTATION</div>
-                  <div class="panel-body">
-                    <div class="choice">${checkbox(leaveDetails.commutation !== 'Requested')}<span>Not Requested</span></div>
-                    <div class="choice">${checkbox(leaveDetails.commutation === 'Requested')}<span>Requested</span></div>
-                  </div>
-                </section>
-              </div>
-              <div class="applicant-signoff">
-                <div class="signature-wrap">${signature}<span class="signature-rule">${escapeHtml(applicant.name || request.applicantName || '')}<br>(Signature of Applicant)</span></div>
-              </div>
-              <h2 class="section-title">7. DETAILS OF ACTION ON APPLICATION</h2>
-              <div class="two-columns">
-                <section class="panel">
-                  <div class="panel-title">7.A CERTIFICATION OF LEAVE CREDITS</div>
-                  <div class="panel-body">
-                    <div>As of <span class="write-line"></span></div>
-                    <table class="credit-table">
-                      <thead><tr><th></th><th>Vacation Leave</th><th>Sick Leave</th></tr></thead>
-                      <tbody>
-                        <tr><td>Total Earned</td><td></td><td></td></tr>
-                        <tr><td>Less this application</td><td></td><td></td></tr>
-                        <tr><td>Balance</td><td></td><td></td></tr>
-                      </tbody>
-                    </table>
-                    <div class="signatory"><strong>ROLANDO B. BUÑI</strong><br>PGDH / Provincial Human Resource Management Officer</div>
-                  </div>
-                </section>
-                <section class="panel">
-                  <div class="panel-title">7.B RECOMMENDATION</div>
-                  <div class="panel-body">
-                    <div class="action-check">${checkbox(false)} For approval</div>
-                    <div class="action-check">${checkbox(false)} For disapproval due to <span class="write-line"></span></div>
-                    <div class="write-line wide"></div><div class="write-line wide"></div>
-                    <div class="signatory"><strong>ARIANE T. CAPALLA, RMT, MD, MMHoA</strong><br>Chief of Hospital</div>
-                  </div>
-                </section>
-              </div>
-              <div class="two-columns">
-                <section class="panel">
-                  <div class="panel-title">7.C APPROVED FOR:</div>
-                  <div class="approved-block">
-                    <div class="action-check">_______ days with pay</div>
-                    <div class="action-check">_______ days without pay</div>
-                    <div class="action-check">_______ others (Specify) <span class="write-line"></span></div>
-                  </div>
-                </section>
-                <section class="panel">
-                  <div class="panel-title">7.D DISAPPROVED DUE TO:</div>
-                  <div class="approved-block"><div class="write-line wide"></div><div class="write-line wide"></div><div class="write-line wide"></div></div>
-                </section>
-              </div>
-              <div class="governor"><div class="governor-signature"><strong>AMY ROA ALVAREZ</strong><br>Governor<br>(Authorized Official)</div></div>
-            </main>
-          </body>
-          </html>`;
-        const formWindow = window.open('about:blank', '_blank');
-        if (!formWindow) {
-          return triggerToast('The CSC leave form was blocked. Allow pop-ups for this site and try again.', 'error');
-        }
-        try {
-          formWindow.document.open();
-          formWindow.document.write(formHtml);
-          formWindow.document.close();
+        const params = new URLSearchParams({
+          leaveType: request.leaveDetails?.leaveType === 'Others'
+            ? 'Others'
+            : request.leaveDetails?.leaveType || request.subType || '',
+          office: request.section || '',
+          lastName: currentUser.lastName || '',
+          firstName: currentUser.firstName || '',
+          middleName: currentUser.middleName || '',
+          dateFiled: request.dateFiled || '',
+          position: currentUser.title || request.leaveDetails?.position || '',
+          salary: request.leaveDetails?.salary || currentUser.salary || '',
+          workingDays: request.totalDays ? String(request.totalDays) : '',
+          inclusiveDates: formatInclusiveMonthDates(request.startDate, request.endDate),
+          locationType: ['Vacation Leave', 'Special Privilege Leave'].includes(request.leaveDetails?.leaveType)
+            ? request.leaveDetails?.locationType || ''
+            : '',
+          destination: ['Vacation Leave', 'Special Privilege Leave'].includes(request.leaveDetails?.leaveType)
+            ? request.leaveDetails?.destination || ''
+            : '',
+          sickTreatment: request.leaveDetails?.leaveType === 'Sick Leave'
+            ? request.leaveDetails?.sickTreatment || ''
+            : '',
+          illness: ['Sick Leave', 'Special Leave Benefits for Women'].includes(request.leaveDetails?.leaveType)
+            ? request.leaveDetails?.illness || ''
+            : '',
+          studyPurposes: request.leaveDetails?.leaveType === 'Study Leave'
+            ? (request.leaveDetails?.studyPurposes || []).join(', ')
+            : '',
+          otherPurpose: ['Study Leave', 'Others'].includes(request.leaveDetails?.leaveType)
+            ? request.leaveDetails?.otherPurpose || ''
+            : '',
+          commutation: request.leaveDetails?.commutation || ''
+        });
+
+        const formUrl = `leaveform.html?${params.toString()}`;
+        if (formWindow && !formWindow.closed) {
           formWindow.opener = null;
-          formWindow.focus();
-        } catch (error) {
-          if (!formWindow.closed) formWindow.close();
-          triggerToast(`Unable to open CSC Form No. 6: ${error.message}`, 'error');
+          formWindow.location.replace(formUrl);
+          return;
         }
+        window.open(formUrl, '_blank', 'noopener,noreferrer');
       };
 
       const openCOSLeaveForm = request => {
