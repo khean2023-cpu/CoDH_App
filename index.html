@@ -3361,7 +3361,9 @@
         const applicantName = splitProfileName(applicant);
         const leaveDetails = request.leaveDetails || {};
         const leaveType = leaveDetails.leaveType || request.subType || '';
-        const displayedLeaveType = CSC_LEAVE_TYPES.includes(leaveType) ? leaveType : 'Others';
+        const displayedLeaveType = CSC_LEAVE_TYPES.includes(leaveType) && leaveType !== 'Wellness Leave'
+          ? leaveType
+          : 'Others';
         const otherLeaveType = leaveType === 'Wellness Leave'
           ? 'Wellness Leave'
           : leaveDetails.leaveTypeOther || '';
@@ -3512,8 +3514,8 @@
                     <div class="choice">${checkbox(vacationOrSpecialPrivilege && leaveDetails.locationType === 'Within the Philippines')}<span>Within the Philippines <span class="write-line">${escapeHtml(leaveDetails.locationType === 'Within the Philippines' ? leaveDetails.destination : '')}</span></span></div>
                     <div class="choice">${checkbox(vacationOrSpecialPrivilege && leaveDetails.locationType === 'Abroad')}<span>Abroad (Specify) <span class="write-line">${escapeHtml(leaveDetails.locationType === 'Abroad' ? leaveDetails.destination : '')}</span></span></div>
                     <div class="subheading">In case of Sick Leave:</div>
-                    <div class="choice">${checkbox(sickLeave && leaveDetails.sickTreatment === 'In Hospital')}<span>In Hospital (Specify Illness) <span class="write-line">${escapeHtml(sickLeave ? leaveDetails.illness : '')}</span></span></div>
-                    <div class="choice">${checkbox(sickLeave && leaveDetails.sickTreatment === 'Out Patient')}<span>Out Patient (Specify Illness) <span class="write-line">${escapeHtml(sickLeave ? leaveDetails.illness : '')}</span></span></div>
+                    <div class="choice">${checkbox(sickLeave && leaveDetails.sickTreatment === 'In Hospital')}<span>In Hospital (Specify Illness) <span class="write-line">${escapeHtml(sickLeave && leaveDetails.sickTreatment === 'In Hospital' ? leaveDetails.illness : '')}</span></span></div>
+                    <div class="choice">${checkbox(sickLeave && leaveDetails.sickTreatment === 'Out Patient')}<span>Out Patient (Specify Illness) <span class="write-line">${escapeHtml(sickLeave && leaveDetails.sickTreatment === 'Out Patient' ? leaveDetails.illness : '')}</span></span></div>
                     <div class="subheading">In case of Special Leave Benefits for Women:</div>
                     <div class="choice">${checkbox(specialLeaveForWomen)}<span>Specify illness <span class="write-line">${escapeHtml(specialLeaveForWomen ? leaveDetails.illness : '')}</span></span></div>
                     <div class="subheading">In case of Study Leave:</div>
