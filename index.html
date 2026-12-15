@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CoDH App">
   <meta name="application-name" content="CoDH App">
-  <meta name="app-version" content="1.35">
+  <meta name="app-version" content="1.39">
   <script>
     (() => {
       document.documentElement.classList.add('app-launching');
@@ -3684,6 +3684,154 @@
         }
         if (leaveType === 'Special Leave Benefits for Women' && leaveDetails.illness) {
           setCellText('I27', leaveDetails.illness);
+        }
+        if (leaveType === 'Study Leave') {
+          if (studyPurposes.has("Completion of Master's Degree")) markCell('H33');
+          if (studyPurposes.has('BAR/Board Examination Review')) markCell('H35');
+        }
+        if (lowerPurpose.includes('monetization')) markCell('H39');
+        if (lowerPurpose.includes('terminal leave')) markCell('H41');
+        if (purpose && !lowerPurpose.includes('monetization') && !lowerPurpose.includes('terminal leave')) {
+          setCellText('I37', purpose);
+        }
+
+        setCellText('B45', request.totalDays ?? '');
+        setCellText('B48', formatInclusiveMonthDates(request.startDate, request.endDate));
+        markCell(leaveDetails.commutation === 'Requested' ? 'H47' : 'H45');
+
+        zip.file('xl/worksheets/sheet1.xml', new XMLSerializer().serializeToString(worksheet));
+        const workbook = await zip.generateAsync({
+          type: 'blob',
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        const safeName = String(applicant.name || request.applicantName || 'Employee')
+          .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-')
+          .trim()
+          .replace(/\s+/g, '-');
+        const requestId = String(request.id || 'Leave')
+          .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '-');
+        const downloadUrl = URL.createObjectURL(workbook);
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = `CS-Form-No-6-${safeName || 'Employee'}-${requestId}.xlsx`;
+        link.hidden = true;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+      };
+
+      const downloadCSCLeaveWorkbook = async request => {
+        if (
+          request.type !== 'Leave' ||
+          request.leaveDetails?.formVariant === 'COS'
+        ) return;
+
+        const applicant = employees.find(user => user.id === request.applicantId) ||
+          (currentUser?.id === request.applicantId ? currentUser : { name: request.applicantName || '' });
+        const leaveDetails = request.leaveDetails || {};
+        const leaveType = leaveDetails.leaveType || request.subType || '';
+        const leaveTypeRows = {
+          'Vacation Leave': 'B11',
+          'Mandatory/Forced Leave': 'B13',
+          'Sick Leave': 'B15',
+          'Maternity Leave': 'B17',
+          'Paternity Leave': 'B19',
+          'Special Privilege Leave': 'B21',
+          'Solo Parent Leave': 'B23',
+          'Study Leave': 'B25',
+          '10-Day VAWC Leave': 'B27',
+          'Rehabilitation Privilege': 'B29',
+          'Special Leave Benefits for Women': 'B31',
+          'Special Emergency (Calamity) Leave': 'B33',
+          'Adoption Leave': 'B35'
+        };
+        const studyPurposes = new Set(leaveDetails.studyPurposes || []);
+        const purpose = String(leaveDetails.otherPurpose || '').trim();
+        const lowerPurpose = purpose.toLocaleLowerCase();
+        const response = await fetch('/assets/csc-leave-template.xlsx');
+        if (!response.ok) {
+          throw new Error(`Could not load the CSC Excel template (${response.status}).`);
+        }
+        const zip = await JSZip.loadAsync(await response.arrayBuffer());
+        const worksheetFile = zip.file('xl/worksheets/sheet1.xml');
+        if (!worksheetFile) throw new Error('The CSC Excel template is missing its first worksheet.');
+        const worksheet = new DOMParser().parseFromString(
+          await worksheetFile.async('string'),
+          'application/xml'
+        );
+        if (worksheet.getElementsByTagName('parsererror').length) {
+          throw new Error('The CSC Excel template worksheet could not be read.');
+        }
+
+        const spreadsheetNamespace = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+        const setCellText = (address, value) => {
+          if (value === undefined || value === null || String(value) === '') return;
+          const cell = Array.from(worksheet.getElementsByTagNameNS(spreadsheetNamespace, 'c'))
+            .find(item => item.getAttribute('r') === address);
+          if (!cell) throw new Error(`The CSC Excel template is missing cell ${address}.`);
+
+          Array.from(cell.children)
+            .filter(child => ['f', 'v', 'is'].includes(child.localName))
+            .forEach(child => cell.removeChild(child));
+          cell.setAttribute('t', 'inlineStr');
+          const inlineString = worksheet.createElementNS(spreadsheetNamespace, 'is');
+          const text = worksheet.createElementNS(spreadsheetNamespace, 't');
+          text.textContent = String(value);
+          text.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
+          inlineString.appendChild(text);
+          cell.appendChild(inlineString);
+        };
+        const markCell = address => setCellText(address, 'X');
+        const filedAt = new Date(request.dateFiled || '');
+        const filedDate = Number.isNaN(filedAt.getTime())
+          ? request.dateFiled || ''
+          : new Intl.DateTimeFormat('en-PH', {
+            month: 'long',
+            day: 'numeric',
+            year: 'numeric',
+            timeZone: 'Asia/Manila'
+          }).format(filedAt);
+
+        setCellText('B5', request.section || applicant.dept || '');
+        setCellText('E5', applicant.name || request.applicantName || '');
+        setCellText('A7', filedDate);
+        setCellText('E7', leaveDetails.position || applicant.title || '');
+        setCellText('I7', leaveDetails.salary || applicant.salary || '');
+
+        if (leaveTypeRows[leaveType]) {
+          markCell(leaveTypeRows[leaveType]);
+        } else {
+          markCell('A39');
+          setCellText(
+            'C39',
+            leaveType === 'Wellness Leave'
+              ? 'Wellness Leave'
+              : leaveDetails.leaveTypeOther || leaveType || 'Others'
+          );
+        }
+
+        if (['Vacation Leave', 'Special Privilege Leave'].includes(leaveType)) {
+          if (leaveDetails.locationType === 'Within the Philippines') {
+            markCell('H13');
+            setCellText('I13', `Within the Philippines ${leaveDetails.destination || ''}`);
+          } else if (leaveDetails.locationType === 'Abroad') {
+            markCell('H15');
+            setCellText('I15', `Abroad (Specify) ${leaveDetails.destination || ''}`);
+          }
+        }
+        if (leaveType === 'Sick Leave') {
+          if (leaveDetails.sickTreatment === 'In Hospital') {
+            markCell('G17');
+            setCellText('H17', `In Hospital (Specify Illness) ${leaveDetails.illness || ''}`);
+          } else if (leaveDetails.sickTreatment === 'Out Patient') {
+            markCell('H19');
+            setCellText('I19', `Out Patient (Specify Illness) ${leaveDetails.illness || ''}`);
+          }
+        }
+        if (leaveType === 'Special Leave Benefits for Women' && leaveDetails.illness) {
+          markCell('G27');
+          setCellText('H27', `(Specify Illness) ${leaveDetails.illness}`);
         }
         if (leaveType === 'Study Leave') {
           if (studyPurposes.has("Completion of Master's Degree")) markCell('H33');
