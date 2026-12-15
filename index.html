@@ -1737,6 +1737,8 @@
         subType: 'Vacation Leave',
         section: '',
         coveringUserId: '',
+        dutySwapMode: 'covering',
+        dutyTime: '',
         logDate: '',
         timeIn: '',
         timeOut: '',
@@ -3314,6 +3316,8 @@
           subType: request.subType || EMPTY_FORM.subType,
           section: currentUser.dept || '',
           coveringUserId: request.taggedUsers?.[0] || '',
+          dutySwapMode: request.taggedUsers?.length ? 'covering' : 'self',
+          dutyTime: request.dutyTime || '',
           logDate: request.logDate || '',
           timeIn: request.timeIn || '',
           timeOut: request.timeOut || '',
@@ -3494,13 +3498,17 @@
           if (!isDateInCurrentMonth(formData.startDate)) {
             return triggerToast('Requests are not accepted after the month changes. Select a date in the current month.', 'error');
           }
-          coveringUser = employees.find(user =>
-            user.id === formData.coveringUserId &&
-            user.id !== currentUser.id &&
-            user.role === 'Employee' &&
-            user.status === 'Approved'
-          );
-          if (!coveringUser) return triggerToast('Select an active employee to cover your duty.', 'error');
+          if (formData.dutySwapMode === 'self') {
+            if (!formData.dutyTime) return triggerToast('Select the time of the duty you are requesting to exchange.', 'error');
+          } else {
+            coveringUser = employees.find(user =>
+              user.id === formData.coveringUserId &&
+              user.id !== currentUser.id &&
+              user.role === 'Employee' &&
+              user.status === 'Approved'
+            );
+            if (!coveringUser) return triggerToast('Select an active employee to cover your duty.', 'error');
+          }
         }
         if (formType === 'Missed Log') {
           if (!formData.logDate) return triggerToast('Select the missed log date.', 'error');
@@ -3546,7 +3554,7 @@
 
         if (editingRequest) {
           const supportsAttachment = ['Missed Log', 'Extra Off Request'].includes(formType);
-          const swapNeedsCoverApproval = formType === 'Exchange of Duty' && (
+          const swapNeedsCoverApproval = formType === 'Exchange of Duty' && formData.dutySwapMode === 'covering' && (
             editingRequest.type !== 'Exchange of Duty' ||
             editingRequest.startDate !== formData.startDate ||
             editingRequest.taggedUsers?.[0] !== formData.coveringUserId
@@ -3556,15 +3564,21 @@
             type: formType,
             subType: formType === 'Leave' ? formData.leaveDetails.leaveType : formData.subType,
             section: currentUser.dept || '',
-            status: swapNeedsCoverApproval ? 'Pending Duty Swap Approval' : editingRequest.status,
+            status: swapNeedsCoverApproval
+              ? 'Pending Duty Swap Approval'
+              : formType === 'Exchange of Duty' && editingRequest.status === 'Pending Duty Swap Approval' && formData.dutySwapMode === 'self'
+                ? (currentUser.role === 'Department Head' ? 'Pending Human Resource Verification' : 'Pending Dept Head Approval')
+                : editingRequest.status,
+            dutySwapMode: formType === 'Exchange of Duty' ? formData.dutySwapMode : null,
             logDate: formData.logDate,
             timeIn: formData.timeIn,
             timeOut: formData.timeOut,
             startDate: formData.startDate,
+            dutyTime: formType === 'Exchange of Duty' && formData.dutySwapMode === 'self' ? formData.dutyTime : null,
             endDate: formData.endDate,
             totalDays: formType === 'Leave' && formData.totalDays ? Number(formData.totalDays) : null,
             leaveDetails,
-            taggedUsers: formType === 'Exchange of Duty' ? [formData.coveringUserId] : [],
+            taggedUsers: formType === 'Exchange of Duty' && formData.dutySwapMode === 'covering' ? [formData.coveringUserId] : [],
             extraOffDate: formData.extraOffDate,
             reason: formData.reason,
             attachmentName: uploaded ? uploaded.fileName : supportsAttachment ? editingRequest.attachmentName || null : null,
@@ -3609,13 +3623,18 @@
           status: formType === IT_SERVICE_REQUEST_TYPE
             ? 'Not Done'
             : formType === 'Exchange of Duty'
-              ? 'Pending Duty Swap Approval'
+              ? formData.dutySwapMode === 'covering'
+                ? 'Pending Duty Swap Approval'
+                : currentUser.role === 'Department Head'
+                  ? 'Pending Human Resource Verification'
+                  : 'Pending Dept Head Approval'
               : currentUser.role === 'Department Head'
                 ? 'Pending Human Resource Verification'
                 : 'Pending Dept Head Approval',
           applicantId: currentUser.id,
           applicantName: currentUser.name,
           dateFiled: timeNow,
+          dutySwapMode: formType === 'Exchange of Duty' ? formData.dutySwapMode : null,
           itCategory: formType === IT_SERVICE_REQUEST_TYPE ? formData.itCategory : null,
           itSubject: formType === IT_SERVICE_REQUEST_TYPE ? formData.itSubject.trim() : null,
           itRemarks: formType === IT_SERVICE_REQUEST_TYPE ? '' : null,
@@ -3625,10 +3644,11 @@
           timeIn: formData.timeIn,
           timeOut: formData.timeOut,
           startDate: formData.startDate,
+          dutyTime: formType === 'Exchange of Duty' && formData.dutySwapMode === 'self' ? formData.dutyTime : null,
           endDate: formData.endDate,
           totalDays: formType === 'Leave' && formData.totalDays ? Number(formData.totalDays) : null,
           leaveDetails,
-          taggedUsers: formType === 'Exchange of Duty' ? [formData.coveringUserId] : [],
+          taggedUsers: formType === 'Exchange of Duty' && formData.dutySwapMode === 'covering' ? [formData.coveringUserId] : [],
           extraOffDate: formData.extraOffDate,
           reason: formData.reason,
           attachmentName: uploaded ? uploaded.fileName : null,
@@ -3695,7 +3715,7 @@
               timeNow
             );
             triggerToast(`IT ticket ${created.id} submitted to the Information and Technology Department.`);
-          } else if (formType === 'Exchange of Duty') {
+          } else if (formType === 'Exchange of Duty' && coveringUser) {
             await notifyDutySwapCoveringUser(created);
             triggerToast(`Request ${created.id} saved and sent to ${coveringUser.name} for duty-swap approval.`);
           } else if (created.status === 'Pending Human Resource Verification') {
@@ -7093,6 +7113,37 @@
                       <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
                         Requests are not accepted after the month changes. This request must use a date in the current month.
                       </p>
+                      <fieldset className="space-y-2">
+                        <legend className="text-slate-300 font-semibold mb-1">Duty exchange request</legend>
+                        <label className={`flex items-start gap-2 rounded-lg border p-3 cursor-pointer ${formData.dutySwapMode === 'self' ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-slate-700 bg-slate-950/50'}`}>
+                          <input
+                            type="radio"
+                            name="duty-swap-mode"
+                            value="self"
+                            checked={formData.dutySwapMode === 'self'}
+                            onChange={() => setFormData(prev => ({ ...prev, dutySwapMode: 'self' }))}
+                            className="mt-0.5 accent-emerald-500"
+                          />
+                          <span>
+                            <span className="block text-white font-semibold">Request for myself (no covering employee)</span>
+                            <span className="block mt-1 text-[11px] text-slate-400">Specify the duty date and time. The request goes directly to the regular approval process.</span>
+                          </span>
+                        </label>
+                        <label className={`flex items-start gap-2 rounded-lg border p-3 cursor-pointer ${formData.dutySwapMode === 'covering' ? 'border-emerald-500/60 bg-emerald-500/10' : 'border-slate-700 bg-slate-950/50'}`}>
+                          <input
+                            type="radio"
+                            name="duty-swap-mode"
+                            value="covering"
+                            checked={formData.dutySwapMode === 'covering'}
+                            onChange={() => setFormData(prev => ({ ...prev, dutySwapMode: 'covering' }))}
+                            className="mt-0.5 accent-emerald-500"
+                          />
+                          <span>
+                            <span className="block text-white font-semibold">Request a covering employee</span>
+                            <span className="block mt-1 text-[11px] text-slate-400">The selected employee must accept before Department Head review.</span>
+                          </span>
+                        </label>
+                      </fieldset>
                       <div>
                         <label htmlFor="duty-swap-date" className="text-slate-300 font-semibold block mb-1">Date of Exchange of Duty</label>
                         <input
@@ -7106,7 +7157,20 @@
                           className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white"
                         />
                       </div>
-                      <div>
+                      {formData.dutySwapMode === 'self' && (
+                        <div>
+                          <label htmlFor="duty-swap-time" className="text-slate-300 font-semibold block mb-1">Time of Duty</label>
+                          <input
+                            id="duty-swap-time"
+                            type="time"
+                            required
+                            value={formData.dutyTime}
+                            onChange={e => setFormData(prev => ({ ...prev, dutyTime: e.target.value }))}
+                            className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2 text-white"
+                          />
+                        </div>
+                      )}
+                      {formData.dutySwapMode === 'covering' && <div>
                         <label htmlFor="duty-swap-covering-user" className="text-slate-300 font-semibold block mb-1">Employee Covering Your Duty</label>
                         <SelectionPicker
                           id="duty-swap-covering-user"
@@ -7128,7 +7192,7 @@
                         <p className="mt-1 text-[11px] text-slate-500">
                           The selected employee must accept the request before it is sent to your Department Head.
                         </p>
-                      </div>
+                      </div>}
                     </div>
                   )}
 
@@ -7235,7 +7299,9 @@
                         : formType === IT_SERVICE_REQUEST_TYPE
                           ? 'Submit IT Service Ticket'
                         : formType === 'Exchange of Duty'
-                          ? 'Send Duty Swap to Covering Employee'
+                          ? formData.dutySwapMode === 'self'
+                            ? 'Submit Duty Exchange Request'
+                            : 'Send Duty Swap to Covering Employee'
                           : 'Submit Request to Department Head'}
                     </button>
                   </div>
@@ -7414,9 +7480,10 @@
                         {req.type === 'Exchange of Duty' && (
                           <div className="rounded-lg border border-indigo-500/20 bg-indigo-950/30 p-2 text-xs text-slate-300 space-y-0.5">
                             <div>Date of exchange: <strong>{req.startDate || '—'}</strong></div>
-                            <div>Covering employee: <strong>
-                              {employees.find(user => user.id === req.taggedUsers?.[0])?.name || 'Unknown employee'}
-                            </strong></div>
+                            {req.dutyTime && <div>Time of duty: <strong>{req.dutyTime}</strong></div>}
+                            <div>Covering employee: <strong>{req.taggedUsers?.length
+                              ? employees.find(user => user.id === req.taggedUsers[0])?.name || 'Unknown employee'
+                              : 'None (self-request)'}</strong></div>
                           </div>
                         )}
                         <p className="text-xs text-slate-300 bg-slate-900 p-2 rounded-lg">Reason: {req.reason}</p>
@@ -7430,13 +7497,13 @@
 
                         {/* STAGE STATUS */}
                         <div className="text-[11px] text-slate-400 flex flex-col sm:flex-row sm:flex-wrap gap-y-1 sm:gap-x-3">
-                          {req.type === 'Exchange of Duty' && (
+                          {req.type === 'Exchange of Duty' && req.taggedUsers?.length > 0 && (
                             <span>1. Covering employee: <strong className={getReviewStatus(req, 'Covering Employee') === 'Approved' ? 'text-emerald-400' : getReviewStatus(req, 'Covering Employee') === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{getReviewStatus(req, 'Covering Employee')}</strong></span>
                           )}
-                          <span>{req.type === 'Exchange of Duty' ? '2' : '1'}. Department Head: <strong className={deptHeadStatus === 'Approved' ? 'text-emerald-400' : deptHeadStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{deptHeadStatus}</strong></span>
-                          <span>{req.type === 'Exchange of Duty' ? '3' : '2'}. Human Resource: <strong className={hrStatus === 'Approved' ? 'text-emerald-400' : hrStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{hrStatus}</strong></span>
-                          <span>{req.type === 'Exchange of Duty' ? '4' : '3'}. Administrative Officer V: <strong className={adminOfficerStatus === 'Approved' ? 'text-emerald-400' : adminOfficerStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{adminOfficerStatus}</strong></span>
-                          <span>{req.type === 'Exchange of Duty' ? '5' : '4'}. Chief of Hospital: <strong className={chiefStatus === 'Approved' ? 'text-emerald-400' : chiefStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{chiefStatus}</strong></span>
+                          <span>{req.type === 'Exchange of Duty' && req.taggedUsers?.length ? '2' : '1'}. Department Head: <strong className={deptHeadStatus === 'Approved' ? 'text-emerald-400' : deptHeadStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{deptHeadStatus}</strong></span>
+                          <span>{req.type === 'Exchange of Duty' && req.taggedUsers?.length ? '3' : '2'}. Human Resource: <strong className={hrStatus === 'Approved' ? 'text-emerald-400' : hrStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{hrStatus}</strong></span>
+                          <span>{req.type === 'Exchange of Duty' && req.taggedUsers?.length ? '4' : '3'}. Administrative Officer V: <strong className={adminOfficerStatus === 'Approved' ? 'text-emerald-400' : adminOfficerStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{adminOfficerStatus}</strong></span>
+                          <span>{req.type === 'Exchange of Duty' && req.taggedUsers?.length ? '5' : '4'}. Chief of Hospital: <strong className={chiefStatus === 'Approved' ? 'text-emerald-400' : chiefStatus === 'Rejected' ? 'text-rose-400' : 'text-amber-400'}>{chiefStatus}</strong></span>
                         </div>
 
                         {awaitingCurrentApproval(req) && (
@@ -7553,6 +7620,33 @@
               <iframe
                 title="IIP Portal"
                 src={iipPortalUrl}
+                className="min-h-0 w-full flex-1 border-0 bg-white"
+                referrerPolicy="no-referrer"
+              />
+            </section>
+          )}
+
+          {activeTab === 'hr-portal' && currentUser.role === 'Human Resource' && (
+            <section
+              className="fixed inset-0 z-[60] flex h-[100dvh] w-screen flex-col overflow-hidden bg-slate-950"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Provincial Budget Office System"
+            >
+              <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-950 px-3 sm:px-5">
+                <h2 className="text-sm font-bold text-white">Provincial Budget Office System</h2>
+                <button
+                  type="button"
+                  onClick={closeHrPortal}
+                  className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-slate-700 px-3 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-800"
+                >
+                  <Icon name="x" className="h-4 w-4" />
+                  <span>Back to app</span>
+                </button>
+              </header>
+              <iframe
+                title="Provincial Budget Office System"
+                src={hrPortalUrl}
                 className="min-h-0 w-full flex-1 border-0 bg-white"
                 referrerPolicy="no-referrer"
               />
@@ -7925,9 +8019,10 @@
                   {selectedRequestForModal.type === 'Exchange of Duty' && (
                     <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-slate-300 space-y-1">
                       <div>Date of exchange: <strong>{selectedRequestForModal.startDate || '—'}</strong></div>
-                      <div>Covering employee: <strong>
-                        {employees.find(user => user.id === selectedRequestForModal.taggedUsers?.[0])?.name || 'Unknown employee'}
-                      </strong></div>
+                      {selectedRequestForModal.dutyTime && <div>Time of duty: <strong>{selectedRequestForModal.dutyTime}</strong></div>}
+                      <div>Covering employee: <strong>{selectedRequestForModal.taggedUsers?.length
+                        ? employees.find(user => user.id === selectedRequestForModal.taggedUsers[0])?.name || 'Unknown employee'
+                        : 'None (self-request)'}</strong></div>
                       <div>Covering employee approval: <strong>{getReviewStatus(selectedRequestForModal, 'Covering Employee')}</strong></div>
                     </div>
                   )}
@@ -7972,7 +8067,7 @@
                   )}
                   {selectedRequestForModal.type !== IT_SERVICE_REQUEST_TYPE && (
                   <div className="pt-2 border-t border-slate-800 space-y-1">
-                    {selectedRequestForModal.type === 'Exchange of Duty' && (
+                    {selectedRequestForModal.type === 'Exchange of Duty' && selectedRequestForModal.taggedUsers?.length > 0 && (
                       <div>Covering Employee: <strong>{getReviewStatus(selectedRequestForModal, 'Covering Employee')}</strong></div>
                     )}
                     {['Department Head', 'Human Resource', 'Administrative Officer V', 'Chief of Hospital'].map(role => (
@@ -8054,8 +8149,11 @@
                     ['Date filed', printModalRequest.dateFiled || '—'],
                     ['Application type', printModalRequest.type],
                     ['Date of exchange', printModalRequest.type === 'Exchange of Duty' ? printModalRequest.startDate : null],
+                    ['Time of duty', printModalRequest.type === 'Exchange of Duty' ? printModalRequest.dutyTime || null : null],
                     ['Covering employee', printModalRequest.type === 'Exchange of Duty'
-                      ? employees.find(user => user.id === printModalRequest.taggedUsers?.[0])?.name || 'Unknown employee'
+                      ? printModalRequest.taggedUsers?.length
+                        ? employees.find(user => user.id === printModalRequest.taggedUsers[0])?.name || 'Unknown employee'
+                        : 'None (self-request)'
                       : null],
                     ['Covering employee approval', printModalRequest.type === 'Exchange of Duty' ? getReviewStatus(printModalRequest, 'Covering Employee') : null],
                     ['Leave form', printModalRequest.type === 'Leave' ? (printModalRequest.leaveDetails?.formVariant === 'COS' ? 'Contract of Service leave form' : 'CSC Form No. 6') : null],
