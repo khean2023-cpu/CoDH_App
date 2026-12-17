@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CoDH App">
   <meta name="application-name" content="CoDH App">
-  <meta name="app-version" content="1.40">
+  <meta name="app-version" content="1.41">
   <script>
     (() => {
       document.documentElement.classList.add('app-launching');
@@ -1431,40 +1431,40 @@
       return `${formatMonthDate(startValue)}-${formatMonthDate(endValue)}`;
     };
 
-      const parseManilaDateTimeInput = value => {
-        if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
-        const date = new Date(`${value}:00+08:00`);
-        return Number.isNaN(date.getTime()) ? null : date;
-      };
-      const formatManilaDateTimeInput = value => {
-        if (!value) return '';
-        const date = value instanceof Date ? value : new Date(value);
-        if (Number.isNaN(date.getTime())) return '';
-        const parts = Object.fromEntries(
-          new Intl.DateTimeFormat('en-CA', {
-            timeZone: 'Asia/Manila',
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            hourCycle: 'h23'
-          }).formatToParts(date).map(part => [part.type, part.value])
-        );
-        return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
-      };
-      const minimumManilaDateTimeInput = () =>
-        formatManilaDateTimeInput(new Date(Math.ceil(Date.now() / 60_000) * 60_000));
-      const formatManilaAnnouncementDateTime = value => {
-        if (!value) return 'Expiration not set';
-        const date = new Date(value);
-        if (Number.isNaN(date.getTime())) return 'Expiration unavailable';
-        return new Intl.DateTimeFormat('en-PH', {
+    const parseManilaDateTimeInput = value => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
+      const date = new Date(`${value}:00+08:00`);
+      return Number.isNaN(date.getTime()) ? null : date;
+    };
+    const formatManilaDateTimeInput = value => {
+      if (!value) return '';
+      const date = value instanceof Date ? value : new Date(value);
+      if (Number.isNaN(date.getTime())) return '';
+      const parts = Object.fromEntries(
+        new Intl.DateTimeFormat('en-CA', {
           timeZone: 'Asia/Manila',
-          dateStyle: 'medium',
-          timeStyle: 'short'
-        }).format(date);
-      };
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23'
+        }).formatToParts(date).map(part => [part.type, part.value])
+      );
+      return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+    };
+    const minimumManilaDateTimeInput = () =>
+      formatManilaDateTimeInput(new Date(Math.ceil(Date.now() / 60_000) * 60_000));
+    const formatManilaAnnouncementDateTime = value => {
+      if (!value) return 'Expiration not set';
+      const date = new Date(value);
+      if (Number.isNaN(date.getTime())) return 'Expiration unavailable';
+      return new Intl.DateTimeFormat('en-PH', {
+        timeZone: 'Asia/Manila',
+        dateStyle: 'medium',
+        timeStyle: 'short'
+      }).format(date);
+    };
 
     const splitProfileName = user => {
       if (user?.firstName || user?.lastName || user?.middleName) {
