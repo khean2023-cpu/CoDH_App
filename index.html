@@ -11,7 +11,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="CoDH App">
   <meta name="application-name" content="CoDH App">
-  <meta name="app-version" content="1.39">
+  <meta name="app-version" content="1.40">
   <script>
     (() => {
       document.documentElement.classList.add('app-launching');
@@ -1428,6 +1428,9 @@
       if (startYear === endYear) {
         return `${startMonth} ${start.getDate()}-${endMonth} ${end.getDate()}, ${endYear}`;
       }
+      return `${formatMonthDate(startValue)}-${formatMonthDate(endValue)}`;
+    };
+
       const parseManilaDateTimeInput = value => {
         if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
         const date = new Date(`${value}:00+08:00`);
@@ -1462,8 +1465,7 @@
           timeStyle: 'short'
         }).format(date);
       };
-      return `${formatMonthDate(startValue)}-${formatMonthDate(endValue)}`;
-    };
+
     const splitProfileName = user => {
       if (user?.firstName || user?.lastName || user?.middleName) {
         return {
