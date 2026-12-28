@@ -50,11 +50,22 @@ Registration records a user's last, first, and optional middle name and position
 Deployed registration also collects requested role, department, and employment
 type. These are requests only: new accounts remain pending Contract of Service
 Employees without a department until an administrator reviews and assigns them.
-Registration also requires a six-digit web-app PIN and acknowledgment of the
-privacy notice. The PIN is stored as a server-side hash and required to unlock
-each saved web session; five incorrect attempts temporarily lock PIN
-verification. PIN verification requires a connection, so a locked session
-cannot be opened offline.
+Registration requires acknowledgment of the privacy notice. Approved users
+create a six-digit web-app PIN after signing in; the server stores only a hash
+and temporarily locks verification after five incorrect attempts.
+
+The web app caches its shell and the signed-in user's latest data on that
+device. When offline, saved data is read-only, attachments and approvals are
+unavailable, and new requests without attachments can be queued for sync after
+reconnection. After a PIN has been set or verified online on a device, a
+PBKDF2-based verifier is stored in that browser's local data so the PIN can
+unlock the cached session offline. Five incorrect offline attempts lock local
+unlock for 15 minutes. Offline PIN checks are device-local and cannot enforce
+account-wide lockouts; anyone with access to the browser profile may bypass
+these client-side protections. Use offline access only on a trusted, private
+device. Clearing site data removes the offline cache and verifier; offline
+unlock must then be set up again while online.
+
 The notice describes the deployed app's hosted database and private file
 storage; this configuration does not promise that data is physically stored
 inside the facility. The facility's Data Protection Officer should confirm

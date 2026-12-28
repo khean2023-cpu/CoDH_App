@@ -42,9 +42,8 @@
       window.visualViewport?.addEventListener('resize', updateAppViewportHeight, { passive: true });
     })();
   </script>
-  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-  <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
-  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+  <link rel="apple-touch-icon" href="/codh-hospital-logo.png">
+  <link rel="icon" type="image/png" href="/codh-hospital-logo.png">
   <title>CoDH App - Integrated Request System</title>
   <style>
     html, body, #root {
@@ -525,6 +524,15 @@
       display: none;
     }
 
+    .selection-picker-hide-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+
+    .selection-picker-hide-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+
     @media (max-width: 640px) {
     }
 
@@ -850,6 +858,10 @@
     const OFFLINE_DB_NAME = 'codh-offline-cache';
     const OFFLINE_STORE_NAME = 'snapshots';
     const OFFLINE_QUEUE_STORE_NAME = 'pending-requests';
+    const OFFLINE_PIN_STORE_NAME = 'pin-verifiers';
+    const OFFLINE_PIN_ITERATIONS = 600000;
+    const OFFLINE_PIN_MAX_ATTEMPTS = 5;
+    const OFFLINE_PIN_LOCK_MS = 15 * 60 * 1000;
     let apiUnavailable = !navigator.onLine;
     const setApiAvailability = available => {
       apiUnavailable = !available;
@@ -861,7 +873,7 @@
         reject(new Error('This browser does not support offline storage.'));
         return;
       }
-      const request = indexedDB.open(OFFLINE_DB_NAME, 2);
+      const request = indexedDB.open(OFFLINE_DB_NAME, 3);
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains(OFFLINE_STORE_NAME)) {
@@ -871,10 +883,126 @@
           const queue = db.createObjectStore(OFFLINE_QUEUE_STORE_NAME, { keyPath: 'id' });
           queue.createIndex('userId', 'userId');
         }
+        if (!db.objectStoreNames.contains(OFFLINE_PIN_STORE_NAME)) {
+          db.createObjectStore(OFFLINE_PIN_STORE_NAME, { keyPath: 'userId' });
+        }
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error || new Error('Could not open offline storage.'));
     });
+
+    const deriveOfflinePinVerifier = async (pin, salt) => {
+      if (!window.crypto?.subtle) {
+        throw new Error('This browser cannot securely set up offline PIN verification.');
+      }
+      const keyMaterial = await crypto.subtle.importKey(
+        'raw',
+        new TextEncoder().encode(pin),
+        'PBKDF2',
+        false,
+        ['deriveBits']
+      );
+      const verifier = await crypto.subtle.deriveBits({
+        name: 'PBKDF2',
+        salt,
+        iterations: OFFLINE_PIN_ITERATIONS,
+        hash: 'SHA-256'
+      }, keyMaterial, 256);
+      return new Uint8Array(verifier);
+    };
+
+    const writeOfflinePinVerifier = async (userId, record) => {
+      const db = await openOfflineDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(OFFLINE_PIN_STORE_NAME, 'readwrite');
+        transaction.objectStore(OFFLINE_PIN_STORE_NAME).put({ ...record, userId });
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onerror = () => { db.close(); reject(transaction.error || new Error('Could not save the offline PIN verifier.')); };
+        transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Offline PIN verifier save was cancelled.')); };
+      });
+    };
+
+    const readOfflinePinVerifier = async userId => {
+      const db = await openOfflineDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction(OFFLINE_PIN_STORE_NAME, 'readonly');
+        const request = transaction.objectStore(OFFLINE_PIN_STORE_NAME).get(userId);
+        request.onsuccess = () => { db.close(); resolve(request.result || null); };
+        request.onerror = () => { db.close(); reject(request.error || new Error('Could not read the offline PIN verifier.')); };
+      });
+    };
+
+    const saveOfflinePinVerifier = async (userId, pin) => {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const verifier = await deriveOfflinePinVerifier(pin, salt);
+      await writeOfflinePinVerifier(userId, {
+        salt,
+        verifier,
+        failedAttempts: 0,
+        lockedUntil: 0,
+        updatedAt: Date.now()
+      });
+    };
+
+    const recordOfflinePinFailure = async (userId, lockImmediately = false) => {
+      const record = await readOfflinePinVerifier(userId);
+      if (!record) return;
+      if (Number(record.lockedUntil) > Date.now()) return;
+      const failedAttempts = (Number(record.failedAttempts) || 0) + 1;
+      const lockedUntil = lockImmediately || failedAttempts >= OFFLINE_PIN_MAX_ATTEMPTS
+        ? Date.now() + OFFLINE_PIN_LOCK_MS
+        : 0;
+      await writeOfflinePinVerifier(userId, {
+        ...record,
+        failedAttempts: lockedUntil ? 0 : failedAttempts,
+        lockedUntil,
+        updatedAt: Date.now()
+      });
+    };
+
+    const verifyOfflinePin = async (userId, pin) => {
+      const record = await readOfflinePinVerifier(userId);
+      if (!record) {
+        throw new Error('Offline PIN verification is not set up on this device. Connect to the internet and unlock once first.');
+      }
+      const lockedUntil = Number(record.lockedUntil) || 0;
+      if (lockedUntil > Date.now()) {
+        const minutes = Math.ceil((lockedUntil - Date.now()) / 60000);
+        throw new Error(`Too many incorrect PIN attempts. Offline unlock is temporarily locked; try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`);
+      }
+      const expected = new Uint8Array(record.verifier);
+      const actual = await deriveOfflinePinVerifier(pin, new Uint8Array(record.salt));
+      let difference = expected.length ^ actual.length;
+      for (let index = 0; index < Math.min(expected.length, actual.length); index += 1) {
+        difference |= expected[index] ^ actual[index];
+      }
+      if (difference !== 0) {
+        await recordOfflinePinFailure(userId);
+        const latest = await readOfflinePinVerifier(userId);
+        if (Number(latest?.lockedUntil) > Date.now()) {
+          throw new Error('Too many incorrect PIN attempts. Offline unlock is temporarily locked for 15 minutes.');
+        }
+        throw new Error('Incorrect security PIN.');
+      }
+      await writeOfflinePinVerifier(userId, {
+        ...record,
+        failedAttempts: 0,
+        lockedUntil: 0,
+        updatedAt: Date.now()
+      });
+    };
+
+    const deleteOfflineAccess = async userId => {
+      const db = await openOfflineDatabase();
+      return new Promise((resolve, reject) => {
+        const transaction = db.transaction([OFFLINE_STORE_NAME, OFFLINE_PIN_STORE_NAME], 'readwrite');
+        transaction.objectStore(OFFLINE_STORE_NAME).delete(userId);
+        transaction.objectStore(OFFLINE_PIN_STORE_NAME).delete(userId);
+        transaction.oncomplete = () => { db.close(); resolve(); };
+        transaction.onerror = () => { db.close(); reject(transaction.error || new Error('Could not clear offline access data.')); };
+        transaction.onabort = () => { db.close(); reject(transaction.error || new Error('Offline access data removal was cancelled.')); };
+      });
+    };
 
     const saveOfflineSnapshot = async (userId, data) => {
       const db = await openOfflineDatabase();
@@ -1167,7 +1295,8 @@
       title = 'Select an option',
       description = 'Choose an option.',
       placeholder = 'Select an option',
-      searchable = false
+      searchable = false,
+      hideScrollbar = false
     }) {
       const [isOpen, setIsOpen] = useState(false);
       const [search, setSearch] = useState('');
@@ -1244,13 +1373,15 @@
                       autoFocus
                       value={search}
                       onChange={event => setSearch(event.target.value)}
-                      placeholder="Search users..."
+                      placeholder={`Search ${title.toLowerCase().replace(/^(select|request)\s+/, '')}...`}
                       aria-label={`Search ${title.toLowerCase()}`}
                       className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
                     />
                   </div>
                 )}
-                <div className="min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-4 space-y-1">
+                <div
+                  className={`min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-4 space-y-1 ${hideScrollbar ? 'selection-picker-hide-scrollbar' : ''}`}
+                >
                   {visibleOptions.length === 0 && (
                     <p className="px-3 py-6 text-center text-xs text-slate-400">No matching options.</p>
                   )}
@@ -1286,7 +1417,9 @@
       onChange,
       className = '',
       title = 'Select Department / Section',
-      description = 'Choose the department to assign.'
+      description = 'Choose the department to assign.',
+      searchable = false,
+      hideScrollbar = false
     }) {
       return (
         <SelectionPicker
@@ -1297,6 +1430,8 @@
           title={title}
           description={description}
           placeholder="Select a department"
+          searchable={searchable}
+          hideScrollbar={hideScrollbar}
         />
       );
     }
@@ -2437,7 +2572,7 @@
           if (err.status === 401) {
             offlineCacheGeneration.current += 1;
             if (userId) {
-              deleteOfflineSnapshot(userId).catch(cacheError => {
+              deleteOfflineAccess(userId).catch(cacheError => {
                 console.error('Failed to clear expired offline data:', cacheError);
               });
             }
@@ -2657,7 +2792,7 @@
             } else {
               localStorage.removeItem(SESSION_KEY);
               if (err.status === 401 && savedSession?.user?.id) {
-                deleteOfflineSnapshot(savedSession.user.id).catch(cacheError => {
+                deleteOfflineAccess(savedSession.user.id).catch(cacheError => {
                   console.error('Failed to clear expired offline data:', cacheError);
                 });
               }
@@ -2704,7 +2839,7 @@
         const record = employees.find(e => e.id === currentUser.id);
         if (!record || record.status === 'Pending' || record.status === 'Deactivated') {
           offlineCacheGeneration.current += 1;
-          deleteOfflineSnapshot(currentUser.id).catch(err => {
+          deleteOfflineAccess(currentUser.id).catch(err => {
             console.error('Failed to clear inactive account offline data:', err);
           });
           setIsAuthenticated(false);
@@ -2734,9 +2869,9 @@
         }
         if (userId) {
           try {
-            await deleteOfflineSnapshot(userId);
+            await deleteOfflineAccess(userId);
           } catch (err) {
-            console.error('Failed to clear offline data on logout:', err);
+            console.error('Failed to clear offline access data on logout:', err);
             logoutError ||= err;
           }
         }
@@ -2900,15 +3035,48 @@
         if (securityPinStep === 'setup' && securityPin !== securityPinConfirm) {
           return triggerToast('Security PINs do not match.', 'error');
         }
+        let offlineUnlock = !navigator.onLine || apiUnavailable;
+        let offlineSetupError = '';
         try {
-          await api('security-pin', {
-            method: 'POST',
-            body: {
-              action: securityPinStep === 'setup' ? 'set' : 'verify',
-              pin: securityPin,
-              ...(isLocalDemo ? { userId: currentUser.id } : {}),
-            },
-          });
+          if (offlineUnlock && securityPinStep === 'setup') {
+            throw new Error('Connect to the internet to set up your PIN before using offline access.');
+          }
+          if (offlineUnlock) {
+            await verifyOfflinePin(currentUser.id, securityPin);
+          } else {
+            try {
+              await api('security-pin', {
+                method: 'POST',
+                body: {
+                  action: securityPinStep === 'setup' ? 'set' : 'verify',
+                  pin: securityPin,
+                  ...(isLocalDemo ? { userId: currentUser.id } : {}),
+                },
+              });
+            } catch (error) {
+              if (error.code !== 'NETWORK_ERROR') {
+                if (securityPinStep === 'unlock' && (error.status === 401 || error.status === 429)) {
+                  try {
+                    await recordOfflinePinFailure(currentUser.id, error.status === 429);
+                  } catch (storageError) {
+                    console.error('Failed to record the offline PIN attempt:', storageError);
+                  }
+                }
+                throw error;
+              }
+              if (securityPinStep === 'setup') throw error;
+              offlineUnlock = true;
+              await verifyOfflinePin(currentUser.id, securityPin);
+            }
+          }
+          if (!offlineUnlock) {
+            try {
+              await saveOfflinePinVerifier(currentUser.id, securityPin);
+            } catch (storageError) {
+              console.error('Could not prepare offline PIN verification:', storageError);
+              offlineSetupError = storageError.message || 'Offline PIN verification could not be prepared on this device.';
+            }
+          }
           const user = { ...currentUser, hasSecurityPin: true };
           setCurrentUser(user);
           setDataLoaded(false);
@@ -2917,7 +3085,14 @@
           setSecurityPinStep(null);
           setSecurityPin('');
           setSecurityPinConfirm('');
-          triggerToast(`Welcome, ${user.name}!`);
+          triggerToast(
+            offlineUnlock
+              ? `Welcome, ${user.name}! Offline data is read-only, and new requests will sync when you reconnect.`
+              : offlineSetupError
+                ? `Welcome, ${user.name}! Offline unlock could not be prepared: ${offlineSetupError}`
+                : `Welcome, ${user.name}!`,
+            offlineSetupError ? 'error' : 'success'
+          );
         } catch (err) {
           setSecurityPin('');
           triggerToast(err.message, 'error');
@@ -2937,8 +3112,6 @@
         const requestedDept = String(regForm.dept || '').trim();
         const password = String(formValues.get('password') ?? regForm.password);
         const confirmPassword = String(formValues.get('confirmPassword') ?? regForm.confirmPassword);
-        const newSecurityPin = String(formValues.get('securityPin') ?? '');
-        const confirmSecurityPin = String(formValues.get('confirmSecurityPin') ?? '');
         const privacyNoticeAccepted = formValues.get('privacyNoticeAccepted') === 'on';
         if (!lastName || !firstName || !position || !email || !password || !employmentType) {
           return triggerToast('Please fill in required fields.', 'error');
@@ -2951,12 +3124,6 @@
         }
         if (password !== confirmPassword) {
           return triggerToast('Passwords do not match.', 'error');
-        }
-        if (!/^\d{6}$/.test(newSecurityPin)) {
-          return triggerToast('Security PIN must be exactly 6 digits.', 'error');
-        }
-        if (newSecurityPin !== confirmSecurityPin) {
-          return triggerToast('Security PINs do not match.', 'error');
         }
         if (!privacyNoticeAccepted) {
           return triggerToast('Please acknowledge the privacy notice to register.', 'error');
@@ -2976,7 +3143,6 @@
           email,
           title: position,
           password,
-          securityPin: newSecurityPin,
           privacyNoticeAccepted,
           status: 'Pending',
           ...(IS_LOCAL_DEMO
@@ -4873,7 +5039,7 @@
                 <p className="text-xs text-slate-400">Faster requests, transparent approvals, better hospital management.</p>
                 {(!isOnline || isApiUnavailable) && (
                   <p role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                    Connect to sign in or verify your security PIN. Previously saved data is available only in an already unlocked session on this device.
+                    Connect to sign in or unlock a saved session with this device's offline PIN.
                   </p>
                 )}
               </div>
@@ -4908,7 +5074,7 @@
                   )}
                   {(!isOnline || isApiUnavailable) && (
                     <p role="status" className="text-xs text-amber-300">
-                      Connect to the internet to verify your PIN and unlock the app.
+                      Offline unlock uses a PIN verifier stored on this device. Cached data is read-only; new requests sync after reconnection.
                     </p>
                   )}
                   <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs py-3 rounded-xl shadow-lg">
@@ -5068,6 +5234,7 @@
                         ? 'Choose the employment type for this account.'
                         : 'This is a request only; an administrator makes the final assignment.'}
                       placeholder="Select employment type"
+                      searchable
                       className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white"
                     />
                   </div>
@@ -5086,6 +5253,7 @@
                       description={IS_LOCAL_DEMO
                         ? 'Choose the role for this account.'
                         : 'This is a request only; an administrator makes the final assignment.'}
+                      searchable
                       className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white"
                     />
                   </div>
@@ -5103,7 +5271,9 @@
                         description={IS_LOCAL_DEMO
                           ? 'Choose the department to assign.'
                           : 'This is a request only; an administrator makes the final assignment.'}
-                        className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2.5 text-xs text-white"
+                        searchable
+                        hideScrollbar
+                        className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white"
                       />
                     </div>
                   )}
@@ -5147,22 +5317,6 @@
                         className={`w-full bg-slate-950 border rounded-xl px-3 py-2 text-xs text-white focus:outline-none ${regForm.confirmPassword && regForm.confirmPassword !== regForm.password ? 'border-rose-500/60' : 'border-slate-800 focus:border-emerald-500'}`}
                       />
                     </div>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3">
-                    <SixDigitPinInput
-                      id="register-security-pin"
-                      name="securityPin"
-                      label="6-digit web app PIN"
-                      value={securityPin}
-                      onChange={setSecurityPin}
-                    />
-                    <SixDigitPinInput
-                      id="register-security-pin-confirm"
-                      name="confirmSecurityPin"
-                      label="Confirm PIN"
-                      value={securityPinConfirm}
-                      onChange={setSecurityPinConfirm}
-                    />
                   </div>
                   <div className="rounded-xl border border-amber-500/30 bg-amber-950/20 p-3 text-[11px] leading-relaxed text-slate-300">
                     <p className="font-bold text-amber-200">Privacy notice</p>

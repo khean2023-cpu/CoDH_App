@@ -611,7 +611,6 @@ export const handleApi = async (req: Request, apiPath?: string) => {
     if (resource === "users" && method === "POST" && !id) {
       const body = await req.json().catch(() => ({}));
       const { firstName, middleName, lastName, email, password } = body;
-      const securityPin = String(body.securityPin || "");
       const title = String(body.title || "").trim();
       const requestedRole = String(body.requestedRole || "").trim();
       const requestedDept = String(body.requestedDept || "").trim();
@@ -623,7 +622,6 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         return error("Select a position title from the available list.");
       }
       if (String(password || "").length !== 6) return error("Password must be exactly 6 characters.");
-      if (!/^\d{6}$/.test(securityPin)) return error("Security PIN must be exactly 6 digits.");
       if (body.privacyNoticeAccepted !== true) return error("Please acknowledge the privacy notice to register.");
       if (requestedRole && !VALID_REGISTRATION_ROLES.has(requestedRole)) {
         return error("Select a valid requested role.");
@@ -659,7 +657,7 @@ export const handleApi = async (req: Request, apiPath?: string) => {
         avatar: null,
         signature: null,
         passwordHash: hashPassword(String(password)),
-        securityPinHash: hashPassword(securityPin),
+        securityPinHash: null,
         privacyNoticeAcceptedAt: new Date(),
         securityPinFailedAttempts: 0,
         securityPinLockedUntil: null,
