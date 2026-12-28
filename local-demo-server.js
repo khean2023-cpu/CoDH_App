@@ -974,7 +974,6 @@ const server = createServer(async (req, res) => {
         const middleName = String(body.middleName || "").trim();
         const lastName = String(body.lastName || "").trim();
         const title = String(body.title || "").trim();
-        const securityPin = String(body.securityPin || "");
         if (!firstName || !lastName || !title || !body.email || !body.password ||
             !["Contract of Service", "Permanent"].includes(body.employmentType)) {
           return fail(res, "Please provide your first name, last name, position, employment type, email, and password.");
@@ -984,7 +983,6 @@ const server = createServer(async (req, res) => {
         )) {
           return fail(res, "Select a position title from the available list.");
         }
-        if (!/^\d{6}$/.test(securityPin)) return fail(res, "Security PIN must be exactly 6 digits.");
         if (body.privacyNoticeAccepted !== true) return fail(res, "Please acknowledge the privacy notice to register.");
         if (state.users.some(user => user.email.toLowerCase() === String(body.email).toLowerCase().trim())) {
           return fail(res, "An account with this email already exists.", 409);
@@ -1005,7 +1003,7 @@ const server = createServer(async (req, res) => {
           salaryHistory: [],
           avatar: "",
           password: String(body.password),
-          securityPinHash: hashSecurityPin(securityPin),
+          securityPinHash: null,
           privacyNoticeAcceptedAt: new Date().toISOString(),
           securityPinFailedAttempts: 0,
           securityPinLockedUntil: null,
