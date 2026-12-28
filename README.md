@@ -24,14 +24,6 @@ This creates the SQLite schema, including the state table used by the local
 demo (or at an optional path passed to `node scripts/setup-sqlite.mjs`). The
 deployed API continues to use PostgreSQL.
 
-Open [http://127.0.0.1:4173](http://127.0.0.1:4173) and sign in with:
-
-- Email: `admin@codh.local`
-- Password: `123456`
-
-- Email: 'kheanlisondrafinal@gmail.com'
-- Temporary password: DoPgZoq6OchsDKG3HUdzxFGi
-
 To make the local demo reachable from other devices on your trusted LAN, run
 `npm run dev:lan`. The server prints the LAN URLs to use; allow Node.js through
 Windows Defender Firewall on private networks if prompted. This exposes the
@@ -42,11 +34,6 @@ non-guest Wi-Fi/LAN; guest networks and router client isolation can block
 device-to-device connections.
 LAN access over plain HTTP may not support service-worker offline caching in
 every browser; use `localhost` or a trusted HTTPS setup for offline mode.
-
-The local demo also includes a Human Resource reviewer:
-
-- Email: `hr@hospital.gov`
-- Password: `password123`
 
 Requests move through Department Head, Human Resource, Administrative Officer V,
 and Chief of Hospital review in that order. On a deployed app, an administrator
