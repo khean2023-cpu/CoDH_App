@@ -1921,6 +1921,8 @@
         { id: 'chief-of-hospital', label: 'Chief of Hospital', badge: 'EXECUTIVE', dept: 'Office of the Chief of Hospital', appRole: 'Chief of Hospital' }
       ];
       const [activeRoleSimulation, setActiveRoleSimulation] = useState(roleSimulationRoles[0]);
+      const currentRoleProfile =
+        roleSimulationRoles.find(role => role.appRole === currentUser?.role) || roleSimulationRoles[0];
 
       useEffect(() => {
         if (!isRoleSimulationOpen) return undefined;
@@ -7177,18 +7179,18 @@
                       </div>
                       <div className="min-w-0">
                         <h3 className="break-words text-base font-extrabold tracking-tight text-slate-100 sm:text-lg">
-                          {welcomeGreeting}, <span className="text-violet-300">{activeRoleSimulation.label}</span>
+                          {welcomeGreeting}, <span className="text-violet-300">{currentUser?.name || currentRoleProfile.label}</span>
                           <span className="ml-1.5" aria-hidden="true">👋</span>
                         </h3>
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px] sm:text-[11px]">
                           <span className="rounded-full border border-indigo-400/30 bg-indigo-500/10 px-2.5 py-1 font-bold uppercase tracking-wide text-indigo-300">
-                            {activeRoleSimulation.badge}
+                            {currentRoleProfile.badge}
                           </span>
                           <span className="inline-flex items-center gap-1.5 text-slate-400">
                             <span className={`h-1.5 w-1.5 rounded-full ${hasLiveConnection ? 'bg-emerald-400' : 'bg-amber-400'}`} />
                             {hasLiveConnection ? 'System Online' : 'Offline mode'}
                           </span>
-                          <span className="text-slate-500">• {activeRoleSimulation.dept}</span>
+                          <span className="text-slate-500">• {currentRoleProfile.dept}</span>
                         </div>
                       </div>
                     </div>
