@@ -1,0 +1,12 @@
+.vercel
+node_modules
+local-demo-data.json
+local-demo-blobs/
+data/*.sqlite
+data/*.sqlite-*
+dist/
+.env*
+
+.vercel
+.env*
+.env*.local

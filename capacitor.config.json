@@ -1,0 +1,12 @@
+{
+  "appId": "org.codh.app",
+  "appName": "CoDH App",
+  "webDir": "dist",
+  "server": {
+    "url": "https://corondistrict.vercel.app/?codh-native=1",
+    "allowNavigation": [
+      "corondistrict.vercel.app"
+    ],
+    "cleartext": false
+  }
+}
