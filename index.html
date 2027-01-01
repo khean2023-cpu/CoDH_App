@@ -3875,10 +3875,65 @@
         }));
       };
 
-      const openCSCLeaveForm = request => {
+      const downloadCSCLeaveForm = request => {
         downloadCSCLeaveWorkbook(request).catch(error =>
           triggerToast(`Could not download CSC Excel form: ${error.message}`, 'error')
         );
+      };
+
+      const openCSCLeaveForm = request => {
+        if (request.type !== 'Leave' || request.leaveDetails?.formVariant === 'COS') return;
+
+        const applicant = employees.find(user => user.id === request.applicantId) ||
+          (currentUser?.id === request.applicantId ? currentUser : { name: request.applicantName || '' });
+        const applicantName = splitProfileName(applicant);
+        const leaveDetails = request.leaveDetails || {};
+        const handoffKey = `codh-csc-leave-${crypto.randomUUID()}`;
+        const handoff = {
+          createdAt: Date.now(),
+          request: {
+            type: request.type,
+            formVariant: leaveDetails.formVariant || 'CSC',
+            office: request.section || applicant.dept || '',
+            lastName: applicantName.lastName || '',
+            firstName: applicantName.firstName || '',
+            middleName: applicantName.middleName || '',
+            dateFiled: request.dateFiled || '',
+            position: leaveDetails.position || applicant.title || '',
+            salary: leaveDetails.salary || applicant.salary || '',
+            workingDays: request.totalDays ?? '',
+            inclusiveDates: formatInclusiveMonthDates(request.startDate, request.endDate) || '',
+            leaveType: leaveDetails.leaveType || request.subType || '',
+            leaveTypeOther: leaveDetails.leaveTypeOther || '',
+            purpose: leaveDetails.otherPurpose || '',
+            locationType: leaveDetails.locationType || '',
+            destination: leaveDetails.destination || '',
+            sickTreatment: leaveDetails.sickTreatment || '',
+            illness: leaveDetails.illness || '',
+            studyPurposes: Array.isArray(leaveDetails.studyPurposes) ? leaveDetails.studyPurposes : [],
+            commutation: leaveDetails.commutation || ''
+          }
+        };
+        let formWindow = null;
+        try {
+          localStorage.setItem(handoffKey, JSON.stringify(handoff));
+          formWindow = window.open('about:blank', '_blank');
+          if (!formWindow) {
+            localStorage.removeItem(handoffKey);
+            return triggerToast('The CSC leave form was blocked. Allow pop-ups for this site and try again.', 'error');
+          }
+          formWindow.opener = null;
+          formWindow.location.replace(`leaveform.html?handoff=${encodeURIComponent(handoffKey)}`);
+        } catch (error) {
+          let cleanupMessage = '';
+          try {
+            localStorage.removeItem(handoffKey);
+          } catch (cleanupError) {
+            cleanupMessage = ` Transfer cleanup also failed: ${cleanupError.message}`;
+          }
+          if (formWindow && !formWindow.closed) formWindow.close();
+          triggerToast(`Unable to open the CSC leave form: ${error.message}.${cleanupMessage}`, 'error');
+        }
       };
 
       const downloadCSCLeaveWorkbook = async request => {
@@ -9620,7 +9675,7 @@
                     printModalRequest.leaveDetails?.formVariant !== 'COS' && (
                     <button
                       type="button"
-                      onClick={() => openCSCLeaveForm(printModalRequest)}
+                      onClick={() => downloadCSCLeaveForm(printModalRequest)}
                       className="px-4 py-2 bg-emerald-700 text-white font-bold text-xs rounded-xl"
                     >
                       Download CSC Excel Form
@@ -9638,6 +9693,10 @@
                     onClick={() => {
                       if (printModalRequest.type === 'Leave' && printModalRequest.leaveDetails?.formVariant === 'COS') {
                         openCOSLeaveForm(printModalRequest);
+                        return;
+                      }
+                      if (printModalRequest.type === 'Leave') {
+                        openCSCLeaveForm(printModalRequest);
                         return;
                       }
                       window.print();

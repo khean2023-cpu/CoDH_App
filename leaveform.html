@@ -361,6 +361,8 @@
 </head>
 <body>
 
+  <div id="form-error" hidden style="max-width: 8.27in; margin: 0 auto 16px auto; padding: 12px 16px; border: 1px solid #fca5a5; border-radius: 8px; background: #fef2f2; color: #991b1b; font-size: 10pt;"></div>
+
   <!-- ========================================================= -->
   <!-- SHEET 1: FRONT PAGE (CS Form No. 6, Rev 2020 - Page 1 of 2) -->
   <!-- ========================================================= -->
@@ -490,7 +492,7 @@
           </ul>
           <div style="margin-top: 8px; font-size: 7.8pt;">
             <em>Others:</em>
-            <input type="text" class="full-input" placeholder="Specify other leave type" />
+            <input type="text" class="full-input" id="other-leave-type" placeholder="Specify other leave type" />
           </div>
         </td>
 
@@ -785,28 +787,87 @@
 
 <script>
   (() => {
-    const params = new URLSearchParams(window.location.search);
+    const errorBanner = document.getElementById('form-error');
+    const showError = message => {
+      document.querySelectorAll('.sheet').forEach(sheet => { sheet.hidden = true; });
+      errorBanner.textContent = message;
+      errorBanner.hidden = false;
+    };
+    const handoffKey = new URLSearchParams(window.location.search).get('handoff');
+    if (!handoffKey || !/^codh-csc-leave-[0-9a-f-]{36}$/.test(handoffKey)) {
+      showError('This form was opened without valid request details. Return to the app and open the CSC leave form again.');
+      return;
+    }
+
+    let serializedHandoff;
+    try {
+      serializedHandoff = localStorage.getItem(handoffKey);
+      localStorage.removeItem(handoffKey);
+    } catch (error) {
+      showError(`The request details could not be read from browser storage: ${error.message}`);
+      return;
+    }
+    if (!serializedHandoff) {
+      showError('The request details are missing or have already been used. Return to the app and open the CSC leave form again.');
+      return;
+    }
+
+    let handoff;
+    try {
+      handoff = JSON.parse(serializedHandoff);
+    } catch {
+      showError('The request details are invalid. Return to the app and open the CSC leave form again.');
+      return;
+    }
+    const request = handoff?.request;
+    const age = Date.now() - handoff?.createdAt;
+    if (
+      !Number.isFinite(age) ||
+      age < 0 ||
+      age > 5 * 60 * 1000 ||
+      request?.type !== 'Leave' ||
+      request?.formVariant === 'COS' ||
+      typeof request?.lastName !== 'string' ||
+      !request.lastName.trim() ||
+      typeof request?.leaveType !== 'string' ||
+      !request.leaveType.trim()
+    ) {
+      showError('The request details are invalid or expired. Return to the app and open the CSC leave form again.');
+      return;
+    }
+
     const setValue = (id, value) => {
       const field = document.getElementById(id);
-      if (field && value) field.value = value;
+      if (field && value !== undefined && value !== null && String(value) !== '') field.value = String(value);
     };
+    const formatDate = value => {
+      const datePart = String(value || '').split(/[T,]/, 1)[0].trim();
+      const match = datePart.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      return match ? `${match[2]}/${match[3]}/${match[1]}` : datePart;
+    };
+    setValue('office', request.office);
+    setValue('last-name', request.lastName);
+    setValue('first-name', request.firstName);
+    setValue('middle-name', request.middleName);
+    setValue('date-filed', formatDate(request.dateFiled));
+    setValue('position', request.position);
+    setValue('salary', request.salary);
+    setValue(
+      'working-days',
+      request.workingDays !== '' && request.workingDays !== null ? `${request.workingDays} working day(s)` : ''
+    );
+    setValue('inclusive-dates', request.inclusiveDates);
 
-    setValue('office', params.get('office'));
-    setValue('last-name', params.get('lastName'));
-    setValue('first-name', params.get('firstName'));
-    setValue('middle-name', params.get('middleName'));
-    setValue('date-filed', params.get('dateFiled'));
-    setValue('position', params.get('position'));
-    setValue('salary', params.get('salary'));
-    setValue('working-days', params.get('workingDays'));
-    setValue('inclusive-dates', params.get('inclusiveDates'));
-
-    const leaveType = params.get('leaveType')?.trim().toLowerCase();
+    const leaveType = String(request.leaveType || '').trim();
     if (leaveType) {
       const leaveTypeLabel = [...document.querySelectorAll('.leave-type-title')]
-        .find(label => label.textContent.trim().toLowerCase().startsWith(leaveType));
+        .find(label => label.textContent.trim().toLowerCase() === leaveType.toLowerCase());
       const leaveTypeCheckbox = leaveTypeLabel?.closest('li')?.querySelector('input[type="checkbox"]');
       if (leaveTypeCheckbox) leaveTypeCheckbox.checked = true;
+      else setValue('other-leave-type', request.leaveTypeOther || leaveType);
+    }
+    if (leaveType === 'Others' && request.leaveTypeOther) {
+      setValue('other-leave-type', request.leaveTypeOther);
     }
 
     const check = id => {
@@ -814,33 +875,30 @@
       if (checkbox) checkbox.checked = true;
     };
     const setCheckedDetail = (groupTitle, detail, value) => {
-      if (!value) return;
       const group = [...document.querySelectorAll('.detail-group')]
         .find(item => item.querySelector('.detail-group-title')?.textContent.includes(groupTitle));
       const row = [...(group?.querySelectorAll('li') || [])]
         .find(item => item.textContent.trim().startsWith(detail));
-      const checkbox = row?.querySelector('input[type="checkbox"]');
-      const input = row?.querySelector('input[type="text"]');
+      if (!row) return;
+      const checkbox = row.querySelector('input[type="checkbox"]');
+      const input = row.querySelector('input[type="text"]');
       if (checkbox) checkbox.checked = true;
-      if (input) input.value = value;
+      if (input && value) input.value = value;
     };
 
-    const locationType = params.get('locationType');
-    if (locationType === 'Within the Philippines') {
-      setCheckedDetail('Vacation/Special Privilege Leave', 'Within the Philippines', params.get('destination'));
-    } else if (locationType === 'Abroad') {
-      setCheckedDetail('Vacation/Special Privilege Leave', 'Abroad', params.get('destination'));
+    if (['Within the Philippines', 'Abroad'].includes(request.locationType)) {
+      setCheckedDetail('Vacation/Special Privilege Leave', request.locationType, request.destination);
+    }
+    if (['In Hospital', 'Out Patient'].includes(request.sickTreatment)) {
+      setCheckedDetail('Sick Leave', request.sickTreatment, request.illness);
+    }
+    if (leaveType === 'Special Leave Benefits for Women') {
+      setValue('women-illness', request.illness);
     }
 
-    const sickTreatment = params.get('sickTreatment');
-    if (sickTreatment === 'In Hospital' || sickTreatment === 'Out Patient') {
-      setCheckedDetail('Sick Leave', sickTreatment, params.get('illness'));
-    }
-    if (params.get('leaveType') === 'Special Leave Benefits for Women') {
-      setValue('women-illness', params.get('illness'));
-    }
-
-    const studyPurposes = (params.get('studyPurposes') || '').split(',').map(value => value.trim()).filter(Boolean);
+    const studyPurposes = (Array.isArray(request.studyPurposes) ? request.studyPurposes : [])
+      .map(value => String(value).trim())
+      .filter(Boolean);
     const studyGroup = [...document.querySelectorAll('.detail-group')]
       .find(item => item.querySelector('.detail-group-title')?.textContent.includes('Study Leave'));
     for (const row of studyGroup?.querySelectorAll('li') || []) {
@@ -850,18 +908,23 @@
       }
     }
 
-    const otherPurpose = params.get('otherPurpose');
+    const otherPurpose = String(request.purpose || '').toLowerCase();
     const otherPurposeGroup = [...document.querySelectorAll('.detail-group')]
       .find(item => item.querySelector('.detail-group-title')?.textContent.includes('Other purpose'));
     for (const row of otherPurposeGroup?.querySelectorAll('li') || []) {
-      if (otherPurpose && row.textContent.includes(otherPurpose)) {
+      const label = row.textContent.trim().toLowerCase();
+      if (otherPurpose && label && otherPurpose.includes(label)) {
         const checkbox = row.querySelector('input[type="checkbox"]');
         if (checkbox) checkbox.checked = true;
       }
     }
 
-    if (params.get('commutation') === 'Requested') check('commutation-requested');
-    if (params.get('commutation') === 'Not Requested') check('commutation-not-requested');
+    if (request.commutation === 'Requested') check('commutation-requested');
+    if (request.commutation === 'Not Requested') check('commutation-not-requested');
+
+    window.addEventListener('load', () => {
+      if (errorBanner.hidden) requestAnimationFrame(() => window.print());
+    }, { once: true });
   })();
 </script>
 </body>

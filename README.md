@@ -111,6 +111,9 @@ are included in request views and printouts.
 For Contract of Service leave requests, Save as PDF opens the contractual form
 with the request details filled in and opens the print dialog; HR assessment
 and approved-days fields remain blank for staff to complete.
+For Permanent leave requests, Save as PDF opens CSC Form No. 6 with the request
+details filled in and opens the print dialog; leave credit and approval fields
+remain blank for staff to complete.
 
 Exchange-of-duty requests include the exchange date and an approved employee
 selected to cover the duty. The selected employee must accept the request before
